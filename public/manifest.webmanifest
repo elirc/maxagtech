@@ -1,13 +1,39 @@
 {
   "name": "Farmwise Nigeria",
   "short_name": "Farmwise",
-  "description": "Crop planning and field records",
+  "description": "Plan crop tasks, keep field costs, sales and harvest records, and check local weather for farms in Nigeria. Works offline; records stay on your device.",
+  "lang": "en-NG",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "theme_color": "#136441",
   "background_color": "#f7f8f5",
+  "categories": ["productivity", "utilities", "business"],
   "icons": [
     { "src": "/leaf-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/leaf-512.png", "sizes": "512x512", "type": "image/png" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Log activity",
+      "short_name": "Log",
+      "description": "Record an expense, sale, harvest or observation",
+      "url": "/?action=log",
+      "icons": [{ "src": "/leaf-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Add task",
+      "short_name": "Task",
+      "description": "Schedule a field task",
+      "url": "/?action=task",
+      "icons": [{ "src": "/leaf-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Calendar",
+      "description": "See upcoming and overdue tasks",
+      "url": "/?page=calendar",
+      "icons": [{ "src": "/leaf-192.png", "sizes": "192x192" }]
+    }
   ]
 }

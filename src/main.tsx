@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
+  AlertTriangle,
   ArrowRight,
   Bell,
   BookOpen,
@@ -11,32 +12,52 @@ import {
   Download,
   LayoutDashboard,
   Layers,
+  Monitor,
+  Moon,
   NotebookPen,
   Plus,
   Settings2,
+  Sun,
   Upload,
   Grid2x2,
   List,
   Calculator as Calc,
   Trash2,
   PenLine,
+  X,
 } from 'lucide-react'
 import {
+  add,
   byDate,
   demo,
+  diff,
   farmSchema,
+  fieldSummary,
   fmt,
+  money,
   num,
+  overdue,
+  safeFilename,
   todayNG,
   uid,
+  upcoming,
   type Farm,
   type Field,
-  type Entry,
   type Task,
 } from './model'
+import {
+  downloadFile,
+  loadFarms,
+  loadPrefs,
+  onExternalChange,
+  pruneWeatherCache,
+  saveFarms,
+  savePrefs,
+  type Prefs,
+} from './storage'
 import { Modal, Calculator, EntryForm, TaskForm, FarmForm, FieldForm } from './forms'
 import { Calendar, Guidance, FieldCard, Records, Tasks, Guides } from './views'
-import { ForecastPanel, WeatherCard, useWeather } from './weather'
+import { ForecastPanel, WeatherCard, useWeather, weatherUrl } from './weather'
 import './style.css'
 
 const nav = {
@@ -47,6 +68,14 @@ const nav = {
   Guides: BookOpen,
 }
 type Page = keyof typeof nav
+// Short names used by manifest shortcuts, e.g. /?page=calendar
+const pageParams: Record<string, Page> = {
+  overview: 'Overview',
+  fields: 'My fields',
+  calendar: 'Calendar',
+  records: 'Records',
+  guides: 'Guides',
+}
 type Panel =
   | 'farm'
   | 'newFarm'
@@ -60,68 +89,134 @@ type Panel =
   | 'alerts'
   | 'forecast'
   | 'confirm'
-const key = 'farmwise-v1'
-function load() {
-  try {
-    const raw = localStorage.getItem(key)
-    if (raw) {
-      const list = JSON.parse(raw)
-      if (!Array.isArray(list) || !list.length) throw Error()
-      return { farms: list.map((x) => farmSchema.parse(x)), failure: false }
-    }
-  } catch {
-    return { farms: [demo(todayNG())], failure: true }
-  }
-  return { farms: [demo(todayNG())], failure: false }
+type Toast = { id: number; message: string; undo?: () => void }
+
+const darkQuery = '(prefers-color-scheme: dark)'
+function resolveTheme(theme: Prefs['theme']) {
+  if (theme !== 'system') return theme
+  return window.matchMedia?.(darkQuery).matches ? 'dark' : 'light'
 }
-function exportFarm(f: Farm) {
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(f, null, 2)], { type: 'application/json' }))
-  a.download = f.name + '-' + todayNG() + '.json'
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+function applyTheme(theme: Prefs['theme']) {
+  const t = resolveTheme(theme)
+  document.documentElement.dataset.theme = t
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute('content', t === 'dark' ? '#17211b' : '#136441')
 }
+const signed = (n: number) => (n < 0 ? '−' : '') + money(Math.abs(n))
+const plural = (n: number, word: string) => n + ' ' + word + (n === 1 ? '' : 's')
+
 function App() {
-  const [initial] = useState(load)
-  const [farms, setFarms] = useState(initial.farms),
-    farm = farms[0]
-  const [failed, fail] = useState(initial.failure)
+  const [initial] = useState(loadFarms)
+  const [farms, setFarms] = useState(initial.farms)
+  const farm = farms[0]
+  // Latest farms, readable synchronously by handlers that run before React re-renders.
+  const farmsRef = useRef(initial.farms)
+  // Skip the next write: nothing to save on mount if storage could not be read, and changes
+  // that came from another tab are already in storage.
+  const skipSave = useRef(initial.failure)
+  const [storage, setStorage] = useState<'' | 'read' | 'write'>(initial.failure ? 'read' : '')
+  const [recovered, setRecovered] = useState(initial.recovered)
+  const [prefs, setPrefs] = useState(loadPrefs)
   const [today, setToday] = useState(todayNG())
   const [page, go] = useState<Page>('Overview'),
     [panel, show] = useState<Panel>()
-  const [field, choose] = useState<Field>(),
-    [task, editTask] = useState<Task>(),
-    [entry, editEntry] = useState<Entry>()
+  const [fieldId, chooseField] = useState<string>(),
+    [taskId, editTask] = useState<string>(),
+    [entryId, editEntry] = useState<string>()
   const [harvest, setHarvest] = useState(false)
   const [day, setDay] = useState(today)
-  const [list, asList] = useState(false),
-    [search, find] = useState(''),
+  const [search, find] = useState(''),
     [closed, archive] = useState(false)
-  const [notice, tell] = useState(''),
-    [error, setError] = useState('')
-  const [confirmation, confirm] = useState({ message: '', action: () => {} })
+  const [toast, setToast] = useState<Toast>(),
+    [holdToast, setHoldToast] = useState(false)
+  const [error, setError] = useState('')
+  const [confirmation, confirm] = useState({
+    message: '',
+    label: 'Confirm',
+    destructive: false,
+    action: () => {},
+  })
+  // Field preselected in Records when opened from a field's summary.
+  const [recordsFor, setRecordsFor] = useState<string>()
   const w = useWeather(farm.location, today, farm.demo)
+  const list = prefs.view === 'list'
+
+  // Derive the selected records from the latest farm so open panels never show stale data.
+  const field = farm.fields.find((x) => x.id === fieldId)
+  const task = farm.tasks.find((x) => x.id === taskId)
+  const entry = farm.entries.find((x) => x.id === entryId)
+
+  function setAll(next: Farm[]) {
+    farmsRef.current = next
+    setFarms(next)
+  }
+
   useEffect(() => {
     const i = setInterval(() => setToday(todayNG()), 30000)
     return () => clearInterval(i)
   }, [])
   useEffect(() => {
-    if (initial.failure) return
-    try {
-      localStorage.setItem(key, JSON.stringify(farms))
-      fail(false)
-    } catch {
-      fail(true)
+    if (skipSave.current) {
+      skipSave.current = false
+      return
     }
+    setStorage(saveFarms(farms) ? '' : 'write')
   }, [farms])
+  useEffect(
+    () =>
+      onExternalChange((next) => {
+        if (!next.length) return
+        // Keep this tab on the farm it is showing if it still exists.
+        const mine = next.find((f) => f.id === farmsRef.current[0]?.id)
+        skipSave.current = true
+        setAll(mine ? [mine, ...next.filter((f) => f !== mine)] : next)
+        tell('Updated from another tab')
+      }),
+    [],
+  )
   useEffect(() => {
-    if (!notice) return
-    const i = setTimeout(() => tell(''), 3000)
+    pruneWeatherCache(
+      farmsRef.current
+        .flatMap((f) => [f.location, ...f.fields.map((x) => x.location)])
+        .map(weatherUrl),
+    )
+    // Manifest shortcuts: /?page=calendar, /?action=log|task|field
+    const q = new URLSearchParams(location.search)
+    const target = pageParams[q.get('page') || '']
+    if (target) go(target)
+    const action = q.get('action')
+    if (action === 'log') openEntry()
+    else if (action === 'task') openTask()
+    else if (action === 'field') show('newField')
+    if (location.search) history.replaceState(null, '', location.pathname)
+  }, [])
+  useEffect(() => {
+    applyTheme(prefs.theme)
+    if (prefs.theme !== 'system' || !window.matchMedia) return
+    const mq = window.matchMedia(darkQuery)
+    const update = () => applyTheme('system')
+    mq.addEventListener('change', update)
+    return () => mq.removeEventListener('change', update)
+  }, [prefs.theme])
+  useEffect(() => {
+    if (!toast || holdToast) return
+    const i = setTimeout(() => setToast(undefined), toast.undo ? 6000 : 3500)
     return () => clearTimeout(i)
-  }, [notice])
+  }, [toast, holdToast])
   useEffect(() => {
     document.title = (page === 'Overview' ? 'Farm overview' : page) + ' · Farmwise'
   }, [page])
+
+  function tell(message: string, undo?: () => void) {
+    setHoldToast(false)
+    setToast({ id: Date.now() + Math.random(), message, undo })
+  }
+  function setPref(p: Partial<Prefs>) {
+    const next = { ...prefs, ...p }
+    setPrefs(next)
+    savePrefs(next)
+  }
   const close = () => {
     show(undefined)
     setError('')
@@ -129,36 +224,94 @@ function App() {
   function navigate(p: Page) {
     go(p)
     close()
+    setRecordsFor(undefined)
     find('')
     archive(false)
     window.scrollTo(0, 0)
   }
   function switchFarm(f: Farm) {
-    setFarms([f, ...farms.filter((x) => x.id !== f.id)])
+    setAll([f, ...farmsRef.current.filter((x) => x.id !== f.id)])
     navigate('Overview')
   }
-  function save(next: Farm, message: string) {
-    if (!farmSchema.safeParse(next).success) {
-      setError('Check all fields and try again.')
-      return
-    }
-    setFarms([next, ...farms.slice(1)])
-    tell(message)
-    close()
+  /** Put a previous copy of one farm back, wherever it is now. */
+  function restoreFarm(prev: Farm) {
+    const cur = farmsRef.current
+    setAll(
+      cur.some((f) => f.id === prev.id)
+        ? cur.map((f) => (f.id === prev.id ? prev : f))
+        : [prev, ...cur],
+    )
+    tell('Restored')
   }
-  function ask(message: string, action: () => void) {
-    confirm({ message, action })
+  /**
+   * Apply a change to the current farm using the latest state. Returns false (and shows an
+   * error in the open panel) when the result does not validate; nothing is saved then.
+   */
+  function commit(
+    change: (f: Farm) => Farm,
+    message?: string,
+    { undo = false, keepOpen = false } = {},
+  ): boolean {
+    const cur = farmsRef.current,
+      before = cur[0]
+    const result = farmSchema.safeParse(change(before))
+    if (!result.success) {
+      setError('Check all fields and try again.')
+      return false
+    }
+    setAll([result.data, ...cur.slice(1)])
+    if (message) tell(message, undo ? () => restoreFarm(before) : undefined)
+    if (!keepOpen) close()
+    return true
+  }
+  function ask(message: string, action: () => void, label = 'Confirm', destructive = false) {
+    confirm({ message, label, destructive, action })
     show('confirm')
   }
+  function deleteFarm(id: string) {
+    const before = farmsRef.current
+    const target = before.find((f) => f.id === id)
+    if (!target) return
+    const rest = before.filter((f) => f.id !== id)
+    const wasCurrent = before[0].id === id
+    setAll(rest.length ? rest : [demo(todayNG())])
+    tell(target.name + ' deleted', () => {
+      setAll(before)
+      tell('Restored')
+    })
+    if (wasCurrent || !rest.length) navigate('Overview')
+    else show('farm')
+  }
   async function restore(file: File) {
+    const fail = (detail?: string) =>
+      setError('Select a valid Farmwise JSON backup up to 5 MB.' + (detail ? ' ' + detail : ''))
+    if (file.size > 5000000) return fail('This file is larger than 5 MB.')
+    let data: unknown
     try {
-      if (file.size > 5000000) throw Error()
-      const f = farmSchema.parse(JSON.parse(await file.text()))
-      switchFarm({ ...f, name: f.name.slice(0, 65) + ' (copy)', id: uid() })
-      tell('Farm imported')
+      data = JSON.parse(await file.text())
     } catch {
-      setError('Select a valid Farmwise JSON backup up to 5 MB.')
+      return fail('This file is not JSON.')
     }
+    const r = farmSchema.safeParse(data)
+    if (!r.success) {
+      const issue = r.error.issues[0]
+      return fail(
+        issue
+          ? 'Problem: ' + issue.message + (issue.path.length ? ' (' + issue.path.join('.') + ')' : '') + '.'
+          : undefined,
+      )
+    }
+    const f = r.data
+    switchFarm({ ...f, name: f.name.slice(0, 65) + ' (copy)', id: uid() })
+    tell('Farm imported')
+  }
+  function exportFarm(f: Farm) {
+    downloadFile(
+      safeFilename(f.name) + '-' + todayNG() + '.json',
+      JSON.stringify(f, null, 2),
+      'application/json',
+    )
+    tell('Backup downloaded')
   }
   const active = farm.fields.filter((f) => !f.closed)
   function openTask(t?: Task, date = today, f?: Field) {
@@ -166,41 +319,67 @@ function App() {
       show('newField')
       return
     }
-    choose(f)
+    setError('')
+    chooseField(f?.id)
     setDay(date)
-    editTask(t)
+    editTask(t?.id)
     show('task')
   }
-  function openEntry(e?: Entry, f?: Field, h = false) {
+  function openEntry(e?: { id: string }, f?: Field, h = false) {
     if (!farm.fields.length) {
       show('newField')
       return
     }
-    choose(f)
+    setError('')
+    chooseField(f?.id)
     setHarvest(h)
-    editEntry(e)
+    editEntry(e?.id)
     show('entry')
   }
-  function saveTask(t: Task) {
-    save({ ...farm, tasks: [t, ...farm.tasks.filter((a) => a.id !== t.id)] }, 'Task saved')
-  }
   function openField(f: Field) {
-    choose(f)
+    setError('')
+    chooseField(f.id)
     show('field')
+  }
+  function saveTask(t: Task) {
+    return commit(
+      (f) => ({ ...f, tasks: [t, ...f.tasks.filter((a) => a.id !== t.id)] }),
+      'Task saved',
+    )
+  }
+  function deleteTask(id: string) {
+    commit((f) => ({ ...f, tasks: f.tasks.filter((x) => x.id !== id) }), 'Task deleted', {
+      undo: true,
+    })
+  }
+  // `days` is relative to the task's own date; Tasks (views.tsx) already moves overdue tasks
+  // from today when it is given `today`.
+  function snooze(t: Task, days: number) {
+    const date = add(t.date, days)
+    commit(
+      (f) => ({ ...f, tasks: f.tasks.map((a) => (a.id === t.id ? { ...a, date } : a)) }),
+      'Moved to ' + fmt(date, { weekday: 'short', day: 'numeric', month: 'short' }),
+      { undo: true, keepOpen: true },
+    )
   }
   const props = {
     farm,
     edit: (t: Task) => openTask(t),
     toggle: (t: Task) =>
-      setFarms([
-        { ...farm, tasks: farm.tasks.map((a) => (a.id === t.id ? { ...a, done: !a.done } : a)) },
-        ...farms.slice(1),
-      ]),
+      commit(
+        (f) => ({ ...f, tasks: f.tasks.map((a) => (a.id === t.id ? { ...a, done: !a.done } : a)) }),
+        undefined,
+        { keepOpen: true },
+      ),
+    snooze,
   }
   const due = farm.tasks
     .filter((t) => t.date === today)
     .sort((a, b) => Number(a.done) - Number(b.done))
-  const alerts = farm.tasks.filter((t) => !t.done && t.date <= today).sort(byDate)
+  const openToday = due.filter((t) => !t.done)
+  const late = overdue(farm, today)
+  const soon = upcoming(farm, today, 7)
+  const alertCount = late.length + openToday.length
   const home = page === 'Overview'
   const shown = home
     ? active.slice(0, 3)
@@ -211,6 +390,9 @@ function App() {
             .toLowerCase()
             .includes(search.toLowerCase()),
       )
+  // A panel about a field that no longer exists (deleted here or in another tab) closes itself.
+  const current =
+    panel && ['field', 'editField', 'calc'].includes(panel) && !field ? undefined : panel
   const titles: Record<Panel, string> = {
     farm: 'Your farms',
     settings: 'Farm settings',
@@ -225,6 +407,7 @@ function App() {
     calc: 'Fertilizer calculator',
     confirm: 'Please confirm',
   }
+  const fieldName = (id: string) => farm.fields.find((f) => f.id === id)?.name || 'Field'
   const addField = (
     <button className="primary" onClick={() => show('newField')}>
       <Plus size={19} />
@@ -232,7 +415,7 @@ function App() {
     </button>
   )
   const log = (
-    <button className={home ? 'secondary log' : 'primary'} onClick={() => openEntry()}>
+    <button className={home ? 'secondary' : 'primary'} onClick={() => openEntry()}>
       <NotebookPen size={17} />
       Log activity
     </button>
@@ -243,6 +426,8 @@ function App() {
       Add task
     </button>
   )
+  const summary = field && fieldSummary(farm, field)
+  const lateShown = late.slice(0, due.length ? 2 : 3)
   return (
     <>
       <header>
@@ -251,7 +436,7 @@ function App() {
             <img src="/leaf.svg" alt="" />
             Farmwise
           </button>
-          <nav>
+          <nav aria-label="Main">
             {(Object.keys(nav) as Page[]).map((p) => {
               const Icon = nav[p]
               return (
@@ -267,12 +452,24 @@ function App() {
             })}
           </nav>
           <div className="account">
-            <button aria-label="Notifications" className="icon bell" onClick={() => show('alerts')}>
+            <button
+              aria-label={
+                alertCount
+                  ? 'Notifications: ' + plural(alertCount, 'task') + ' due or overdue'
+                  : 'Notifications: nothing due'
+              }
+              className="icon bell"
+              onClick={() => show('alerts')}
+            >
               <Bell size={21} />
-              {alerts.length > 0 && <i />}
+              {alertCount > 0 && (
+                <span className={'count' + (late.length ? ' late' : '')} aria-hidden="true">
+                  {alertCount > 9 ? '9+' : alertCount}
+                </span>
+              )}
             </button>
-            <button onClick={() => show('farm')} className="profile">
-              <span className="avatar">
+            <button onClick={() => show('farm')} className="profile" aria-label={'Farm menu: ' + farm.name}>
+              <span className="avatar" aria-hidden="true">
                 {farm.name
                   .split(/\s+/)
                   .slice(0, 2)
@@ -287,15 +484,28 @@ function App() {
         </div>
       </header>
       <main className="wrap">
-        {failed && (
-          <p className="warning">
-            Browser storage is unavailable or full. Changes may be lost. Export your farm before
-            leaving.
+        {storage && (
+          <p className="warning" role="alert">
+            {storage === 'read'
+              ? 'Browser storage can’t be read, so saved farms may not have loaded and changes may not be kept. Export your farm before leaving.'
+              : 'Your last change couldn’t be saved: browser storage is full or blocked. Export your farm to keep your changes.'}
           </p>
+        )}
+        {recovered > 0 && (
+          <div className="warning notice" role="alert">
+            <p>
+              {plural(recovered, 'farm')} could not be read and{' '}
+              {recovered === 1 ? 'was' : 'were'} set aside. The unreadable data was kept as a
+              backup copy in this browser’s storage, so nothing was deleted.
+            </p>
+            <button className="icon" aria-label="Dismiss" onClick={() => setRecovered(0)}>
+              <X size={18} />
+            </button>
+          </div>
         )}
         <div className="heading between">
           <div>
-            <h1>{home ? 'Farm overview' : page}</h1>
+            <h1 tabIndex={-1}>{home ? 'Farm overview' : page}</h1>
             <div className="sub">
               {home
                 ? fmt(today, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
@@ -311,7 +521,7 @@ function App() {
                       : 'Crop advice and planning assumptions'}
             </div>
           </div>
-          <div className="actions">
+          <div className={'actions' + (home && farm.fields.length ? ' many' : '')}>
             {home && farm.fields.length > 0 && log}
             {home || page === 'My fields'
               ? addField
@@ -327,34 +537,96 @@ function App() {
           </div>
         </div>
         {home && (
-          <div className="split overview">
-            <WeatherCard
-              weather={w}
-              p={farm.location}
-              location={() => show('settings')}
-              forecast={() => show('forecast')}
-            />
-            <section className="card today">
-              <div className="between">
-                <h2>
-                  Today’s tasks <span className="badge">{due.filter((t) => !t.done).length}</span>
-                </h2>
-                <button className="link" onClick={() => navigate('Calendar')}>
-                  View all <ArrowRight size={16} />
-                </button>
-              </div>
-              <Tasks {...props} items={due.slice(0, 3)} empty="No tasks scheduled for today." />
-              {!due.length && (
-                <button
-                  className="link"
-                  onClick={() => (active.length ? openTask() : show('newField'))}
-                >
-                  <Plus size={16} />
-                  {active.length ? 'Add task' : 'Add your first field'}
-                </button>
-              )}
-            </section>
-          </div>
+          <>
+            <div className="split overview">
+              <WeatherCard
+                weather={w}
+                p={farm.location}
+                location={() => show('settings')}
+                forecast={() => show('forecast')}
+              />
+              <section className={'card today' + (late.length ? ' attention' : '')}>
+                <div className="between">
+                  <h2>
+                    {late.length ? 'Needs attention' : 'Today’s tasks'}{' '}
+                    <span className={'badge' + (late.length ? ' alert' : '')}>{alertCount}</span>
+                  </h2>
+                  <button className="link" onClick={() => navigate('Calendar')}>
+                    View all <ArrowRight size={16} />
+                  </button>
+                </div>
+                {late.length > 0 && (
+                  <div className="late">
+                    <button className="groupHead" onClick={() => show('alerts')}>
+                      <AlertTriangle size={15} />
+                      {plural(late.length, 'overdue task')}
+                      {late.length > lateShown.length && (
+                        <span>
+                          · See all <ArrowRight size={14} />
+                        </span>
+                      )}
+                    </button>
+                    <Tasks {...props} today={today} dates items={lateShown} />
+                  </div>
+                )}
+                {late.length > 0 && due.length > 0 && <div className="groupHead">Due today</div>}
+                {(due.length > 0 || !late.length) && (
+                  <Tasks
+                    {...props}
+                    today={today}
+                    items={due.slice(0, late.length ? 2 : 3)}
+                    empty="No tasks scheduled for today."
+                  />
+                )}
+                {!due.length && !late.length && (
+                  <button
+                    className="link addFirst"
+                    onClick={() => (active.length ? openTask() : show('newField'))}
+                  >
+                    <Plus size={16} />
+                    {active.length ? 'Add task' : 'Add your first field'}
+                  </button>
+                )}
+              </section>
+            </div>
+            {soon.length > 0 && (
+              <section className="card upcoming" aria-labelledby="upcomingHead">
+                <div className="between">
+                  <h2 id="upcomingHead">
+                    Upcoming this week <span className="badge">{soon.length}</span>
+                  </h2>
+                  {soon.length > 4 && (
+                    <button className="link" onClick={() => navigate('Calendar')}>
+                      View all <ArrowRight size={16} />
+                    </button>
+                  )}
+                </div>
+                <ul>
+                  {soon.slice(0, 4).map((t) => {
+                    const days = diff(t.date, today)
+                    return (
+                      <li key={t.id}>
+                        <button onClick={() => openTask(t)}>
+                          <span className="when">
+                            <b>
+                              {days === 1 ? 'Tmrw' : fmt(t.date, { weekday: 'short' })}
+                            </b>
+                            {fmt(t.date)}
+                          </span>
+                          <span className="what">
+                            <strong>{t.title}</strong>
+                            <small>
+                              {fieldName(t.field)} · {t.kind}
+                            </small>
+                          </span>
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </section>
+            )}
+          </>
         )}
         {(home || page === 'My fields') && (
           <>
@@ -388,11 +660,19 @@ function App() {
                     View all <ArrowRight size={16} />
                   </button>
                 )}
-                <div className="switch">
-                  <button aria-label="Grid view" aria-pressed={!list} onClick={() => asList(false)}>
+                <div className="switch" role="group" aria-label="Field layout">
+                  <button
+                    aria-label="Grid view"
+                    aria-pressed={!list}
+                    onClick={() => setPref({ view: 'grid' })}
+                  >
                     <Grid2x2 size={17} />
                   </button>
-                  <button aria-label="List view" aria-pressed={list} onClick={() => asList(true)}>
+                  <button
+                    aria-label="List view"
+                    aria-pressed={list}
+                    onClick={() => setPref({ view: 'list' })}
+                  >
                     <List size={19} />
                   </button>
                 </div>
@@ -400,7 +680,7 @@ function App() {
             </div>
             <section className={list ? 'fields rows' : 'fields'}>
               {shown.map((f) => (
-                <FieldCard key={f.id} field={f} today={today} open={() => openField(f)} />
+                <FieldCard key={f.id} field={f} farm={farm} today={today} open={() => openField(f)} />
               ))}
             </section>
             {!shown.length && (
@@ -415,7 +695,14 @@ function App() {
         {page === 'Calendar' && (
           <Calendar {...props} today={today} create={(d) => openTask(undefined, d)} />
         )}
-        {page === 'Records' && <Records farm={farm} edit={(e) => openEntry(e)} />}
+        {page === 'Records' && (
+          <Records
+            key={recordsFor || 'all'}
+            farm={farm}
+            field={recordsFor}
+            edit={(e) => openEntry(e)}
+          />
+        )}
         {page === 'Guides' && <Guides />}
         <footer>
           {farm.demo ? (
@@ -430,21 +717,51 @@ function App() {
           <button onClick={() => show('farm')}>Farm settings & backups</button>
         </footer>
       </main>
-      {panel && (
-        <Modal key={panel} title={titles[panel]} close={close}>
-          {error && <p className="warning">{error}</p>}
-          {panel === 'farm' && (
+      {current && (
+        <Modal key={current} title={titles[current]} close={close}>
+          {error && (
+            <p className="warning" role="alert">
+              {error}
+            </p>
+          )}
+          {current === 'farm' && (
             <div className="stack">
               {farms.map((f) => (
-                <button key={f.id} className="farmRow" onClick={() => switchFarm(f)}>
-                  <span>
-                    {f.name}
-                    <small>
-                      {f.location.label} · {f.fields.length} fields{f.demo ? ' · Sample data' : ''}
-                    </small>
-                  </span>
-                  {f === farm ? <Check /> : <ChevronRight />}
-                </button>
+                <div key={f.id} className="farmItem">
+                  <button
+                    className="farmRow"
+                    aria-current={f.id === farm.id ? 'true' : undefined}
+                    onClick={() => switchFarm(f)}
+                  >
+                    <span>
+                      {f.name}
+                      <small>
+                        {f.location.label} · {plural(f.fields.length, 'field')}
+                        {f.demo ? ' · Sample data' : ''}
+                      </small>
+                    </span>
+                    {f.id === farm.id ? <Check /> : <ChevronRight />}
+                  </button>
+                  <button
+                    className="icon danger"
+                    aria-label={'Delete ' + f.name}
+                    onClick={() =>
+                      ask(
+                        'Delete ' +
+                          f.name +
+                          ' and all its fields, tasks and records from this browser?' +
+                          (farms.length === 1
+                            ? ' A new sample farm will be created so you can start again.'
+                            : ''),
+                        () => deleteFarm(f.id),
+                        'Delete farm',
+                        true,
+                      )
+                    }
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                </div>
               ))}
               <button className="primary" onClick={() => show('newFarm')}>
                 <Plus size={18} />
@@ -452,8 +769,29 @@ function App() {
               </button>
               <button className="secondary" onClick={() => show('settings')}>
                 <Settings2 size={17} />
-                Farm settings
+                Rename or change location
               </button>
+              <div className="setting">
+                <strong id="themeLabel">Appearance</strong>
+                <div className="segmented" role="group" aria-labelledby="themeLabel">
+                  {(
+                    [
+                      ['system', 'System', Monitor],
+                      ['light', 'Light', Sun],
+                      ['dark', 'Dark', Moon],
+                    ] as const
+                  ).map(([value, label, Icon]) => (
+                    <button
+                      key={value}
+                      aria-pressed={prefs.theme === value}
+                      onClick={() => setPref({ theme: value })}
+                    >
+                      <Icon size={16} />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <p>
                 Records are stored in this browser only. Export regularly to protect against device
                 loss or cleared data.
@@ -469,7 +807,7 @@ function App() {
                   <input
                     className="file"
                     type="file"
-                    accept=".json"
+                    accept=".json,application/json"
                     onChange={(e) => {
                       const file = e.target.files?.[0]
                       if (file) restore(file)
@@ -478,23 +816,10 @@ function App() {
                   />
                 </label>
               </div>
-              {farms.length > 1 && (
-                <button
-                  className="danger"
-                  onClick={() =>
-                    ask('Delete ' + farm.name + ' and all its records from this browser?', () => {
-                      setFarms(farms.slice(1))
-                      navigate('Overview')
-                    })
-                  }
-                >
-                  Delete current farm
-                </button>
-              )}
             </div>
           )}
-          {panel === 'newFarm' && <FarmForm save={switchFarm} />}
-          {panel === 'settings' && (
+          {current === 'newFarm' && <FarmForm save={switchFarm} />}
+          {current === 'settings' && (
             <>
               {farm.demo && (
                 <p className="tip">
@@ -505,74 +830,138 @@ function App() {
                   </button>
                 </p>
               )}
-              <FarmForm farm={farm} save={(f) => save(f, 'Settings saved')} />
+              <FarmForm farm={farm} save={(f) => commit(() => f, 'Settings saved')} />
             </>
           )}
-          {panel === 'forecast' && <ForecastPanel w={w} p={farm.location} />}
-          {panel === 'alerts' && (
+          {current === 'forecast' && <ForecastPanel w={w} p={farm.location} />}
+          {current === 'alerts' && (
             <>
-              <Tasks {...props} dates items={alerts} empty="You’re all caught up." />
+              {late.length > 0 && (
+                <div className="late">
+                  <h3 className="groupHead">
+                    <AlertTriangle size={15} />
+                    Overdue · {late.length}
+                  </h3>
+                  <Tasks {...props} today={today} dates items={late} />
+                </div>
+              )}
+              <h3 className="groupHead">Due today · {openToday.length}</h3>
+              <Tasks
+                {...props}
+                today={today}
+                items={openToday}
+                empty={late.length ? 'Nothing else due today.' : 'You’re all caught up.'}
+              />
               <button className="link" onClick={() => navigate('Calendar')}>
                 Open calendar <ArrowRight size={16} />
               </button>
             </>
           )}
-          {(panel === 'newField' || panel === 'editField') && (
+          {(current === 'newField' || current === 'editField') && (
             <FieldForm
-              current={panel === 'editField' ? field : undefined}
+              current={current === 'editField' ? field : undefined}
               today={today}
               farm={farm}
               save={(f) => {
-                save(f, 'Field saved')
+                if (current === 'editField') {
+                  if (!commit(() => f, 'Field saved', { keepOpen: true })) return false
+                  setError('')
+                  show('field')
+                  return true
+                }
+                if (!commit(() => f, 'Field added')) return false
                 navigate('My fields')
+                return true
               }}
             />
           )}
-          {panel === 'task' && (
+          {current === 'task' && (
             <TaskForm
               fields={task ? farm.fields : active}
               t={task}
-              field={field?.id}
+              field={fieldId}
               date={day}
               save={saveTask}
-              remove={() =>
-                ask('Delete this task?', () =>
-                  save({ ...farm, tasks: farm.tasks.filter((x) => x !== task) }, 'Task deleted'),
-                )
-              }
+              remove={() => task && deleteTask(task.id)}
             />
           )}
-          {panel === 'entry' && (
+          {current === 'entry' && (
             <EntryForm
               fields={farm.fields}
               entry={entry}
-              field={field?.id}
+              field={fieldId}
               today={today}
               harvest={harvest}
               save={(e) =>
-                save(
-                  { ...farm, entries: [e, ...farm.entries.filter((x) => x.id !== e.id)] },
+                commit(
+                  (f) => ({ ...f, entries: [e, ...f.entries.filter((x) => x.id !== e.id)] }),
                   'Activity saved',
                 )
               }
               remove={() =>
-                ask('Delete this activity?', () =>
-                  save(
-                    { ...farm, entries: farm.entries.filter((x) => x !== entry) },
-                    'Activity deleted',
-                  ),
+                entry &&
+                commit(
+                  (f) => ({ ...f, entries: f.entries.filter((x) => x.id !== entry.id) }),
+                  'Activity deleted',
+                  { undo: true },
                 )
               }
             />
           )}
-          {panel === 'calc' && field && <Calculator f={field} create={saveTask} />}
-          {panel === 'field' && field && (
+          {current === 'calc' && field && (
+            <Calculator f={field} today={today} create={saveTask} />
+          )}
+          {current === 'field' && field && summary && (
             <>
               <Guidance
                 f={field}
                 today={today}
                 sample={farm.demo && field.id.startsWith('sample')}
               />
+              <section className="season" aria-labelledby="seasonHead">
+                <div className="between">
+                  <h3 id="seasonHead">Field records</h3>
+                  <button
+                    className="link"
+                    onClick={() => {
+                      const id = field.id
+                      navigate('Records')
+                      setRecordsFor(id)
+                    }}
+                  >
+                    View records <ArrowRight size={16} />
+                  </button>
+                </div>
+                <dl className="summary">
+                  <div>
+                    <dt>Costs</dt>
+                    <dd>{money(summary.expense)}</dd>
+                  </div>
+                  <div>
+                    <dt>Sales</dt>
+                    <dd>{money(summary.sales)}</dd>
+                  </div>
+                  <div>
+                    <dt>Balance</dt>
+                    <dd className={summary.balance < 0 ? 'negative' : ''}>
+                      {signed(summary.balance)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Harvested</dt>
+                    <dd>{num(summary.kg)} kg</dd>
+                  </div>
+                  <div>
+                    <dt>Yield</dt>
+                    <dd>{summary.kg ? num(summary.yieldPerHa) + ' kg/ha' : '—'}</dd>
+                  </div>
+                </dl>
+                {!summary.count && (
+                  <small>
+                    No records yet. Log costs, sales and harvests to see this field’s balance.
+                  </small>
+                )}
+              </section>
               {!field.closed && (
                 <>
                   <div className="two">
@@ -593,6 +982,7 @@ function App() {
                   </div>
                   <Tasks
                     {...props}
+                    today={today}
                     dates
                     items={farm.tasks.filter((t) => t.field === field.id && !t.done).sort(byDate)}
                   />
@@ -607,44 +997,54 @@ function App() {
                 )}
                 <button
                   className="secondary"
-                  onClick={() =>
+                  onClick={() => {
+                    const id = field.id,
+                      reopen = field.closed
                     ask(
-                      field.closed
+                      reopen
                         ? 'Reopen this field? Removed tasks will stay deleted.'
                         : 'Mark this season harvested and remove its open tasks? Activity records will be kept.',
                       () =>
-                        save(
-                          {
-                            ...farm,
-                            fields: farm.fields.map((x) =>
-                              x === field ? { ...x, closed: !field.closed } : x,
+                        commit(
+                          (f) => ({
+                            ...f,
+                            fields: f.fields.map((x) =>
+                              x.id === id ? { ...x, closed: !reopen } : x,
                             ),
-                            tasks: farm.tasks.filter((t) => t.field !== field.id || t.done),
-                          },
-                          'Field updated',
+                            tasks: f.tasks.filter((t) => t.field !== id || t.done),
+                          }),
+                          reopen ? 'Field reopened' : 'Season marked harvested',
+                          { undo: true },
                         ),
+                      reopen ? 'Reopen field' : 'Mark harvested',
                     )
-                  }
+                  }}
                 >
                   {field.closed ? 'Reopen field' : 'Mark season harvested'}
                 </button>
                 <button
                   className="danger"
-                  onClick={() =>
+                  onClick={() => {
+                    const id = field.id
                     ask(
-                      'Permanently delete this field, all its tasks and its financial and harvest records?',
+                      'Permanently delete ' +
+                        field.name +
+                        ', all its tasks and its financial and harvest records?',
                       () =>
-                        save(
-                          {
-                            ...farm,
-                            fields: farm.fields.filter((x) => x !== field),
-                            tasks: farm.tasks.filter((x) => x.field !== field.id),
-                            entries: farm.entries.filter((x) => x.field !== field.id),
-                          },
+                        commit(
+                          (f) => ({
+                            ...f,
+                            fields: f.fields.filter((x) => x.id !== id),
+                            tasks: f.tasks.filter((x) => x.field !== id),
+                            entries: f.entries.filter((x) => x.field !== id),
+                          }),
                           'Field deleted',
+                          { undo: true },
                         ),
+                      'Delete field',
+                      true,
                     )
-                  }
+                  }}
                 >
                   <Trash2 size={16} />
                   Delete field
@@ -652,30 +1052,55 @@ function App() {
               </div>
             </>
           )}
-          {panel === 'confirm' && (
+          {current === 'confirm' && (
             <div className="stack">
               <p>{confirmation.message}</p>
               <div className="two">
                 <button className="secondary" onClick={close}>
                   Cancel
                 </button>
-                <button className="primary" onClick={confirmation.action}>
-                  Confirm
+                <button
+                  className={'primary' + (confirmation.destructive ? ' destructive' : '')}
+                  onClick={confirmation.action}
+                >
+                  {confirmation.label}
                 </button>
               </div>
             </div>
           )}
         </Modal>
       )}
-      {notice && (
-        <div role="status" className="toast">
-          <Check size={18} />
-          {notice}
-        </div>
-      )}
+      <div className="toasts" role="status" aria-live="polite">
+        {toast && (
+          <div
+            key={toast.id}
+            className="toast"
+            onMouseEnter={() => setHoldToast(true)}
+            onMouseLeave={() => setHoldToast(false)}
+            onFocus={() => setHoldToast(true)}
+            onBlur={() => setHoldToast(false)}
+          >
+            <Check size={18} aria-hidden="true" />
+            <span>{toast.message}</span>
+            {toast.undo && (
+              <button
+                className="undo"
+                onClick={() => {
+                  const undo = toast.undo!
+                  setToast(undefined)
+                  undo()
+                }}
+              >
+                Undo
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </>
   )
 }
+applyTheme(loadPrefs().theme)
 createRoot(document.getElementById('root')!).render(<App />)
 if ('serviceWorker' in navigator)
   navigator.serviceWorker.register('/sw.js').catch(() => console.warn('Offline cache unavailable'))

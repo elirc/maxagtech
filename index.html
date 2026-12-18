@@ -2,12 +2,30 @@
 <html lang="en-NG">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      name="description"
+      content="Farmwise plans crop tasks, tracks field costs, sales and harvests, and shows local weather for farms in Nigeria. Works offline; records stay in your browser."
+    />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#136441" />
     <link rel="icon" href="/leaf.svg" />
+    <link rel="apple-touch-icon" href="/leaf-192.png" />
     <title>Farmwise · Farm overview</title>
+    <script>
+      // Apply the saved theme before first paint to avoid a light flash in dark mode.
+      try {
+        var t = (JSON.parse(localStorage.getItem('farmwise-prefs') || 'null') || {}).theme
+        if (t !== 'light' && t !== 'dark')
+          t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        document.documentElement.dataset.theme = t
+        if (t === 'dark')
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#17211b')
+      } catch (e) {}
+    </script>
   </head>
   <body style="margin: 0">
+    <noscript>Farmwise needs JavaScript to run.</noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

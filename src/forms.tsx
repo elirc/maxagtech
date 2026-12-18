@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { X, LocateFixed, Trash2 } from 'lucide-react'
 import {
   cities,
@@ -14,6 +14,7 @@ import {
   categories,
   num,
   totalProduct,
+  todayNG,
   type Place,
   type Field,
   type Task,
@@ -21,6 +22,74 @@ import {
   type Entry,
   type Crop,
 } from './model'
+
+let restoreTo: HTMLElement | null = null
+
+type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+/** Plain-language reason a control failed native validation. */
+function describe(el: Control) {
+  const label =
+    (el.closest('label')?.firstChild?.textContent || el.getAttribute('aria-label') || 'This field')
+      .trim()
+      .replace(/\s*\(optional\)$/, '')
+  const v = el.validity
+  const reason = v.valueMissing
+    ? el instanceof HTMLSelectElement
+      ? 'choose an option'
+      : 'this is required'
+    : v.patternMismatch
+      ? 'enter some text, not just spaces'
+      : v.rangeUnderflow
+        ? el.type === 'date'
+          ? 'use a date on or after ' + (el as HTMLInputElement).min
+          : 'must be at least ' + (el as HTMLInputElement).min
+        : v.rangeOverflow
+          ? el.type === 'date'
+            ? 'use a date on or before ' + (el as HTMLInputElement).max
+            : 'must be at most ' + (el as HTMLInputElement).max
+          : v.stepMismatch
+            ? 'use at most two decimal places'
+            : v.badInput || v.typeMismatch
+              ? 'enter a valid ' + (el.type === 'date' ? 'date' : 'number')
+              : el.validationMessage
+  return label + ': ' + reason
+}
+/**
+ * Inline feedback for native constraint validation: marks invalid controls with aria-invalid
+ * and shows the first problem next to the submit button (announced to screen readers).
+ */
+function useValidation() {
+  const [message, setMessage] = useState('')
+  const batch = useRef<string[] | null>(null)
+  const form = {
+    onInvalidCapture: (e: FormEvent) => {
+      const el = e.target as Control
+      el.setAttribute('aria-invalid', 'true')
+      if (!batch.current) {
+        batch.current = []
+        queueMicrotask(() => {
+          const list = batch.current || []
+          batch.current = null
+          setMessage(list[0] + (list.length > 1 ? ' (and ' + (list.length - 1) + ' more)' : ''))
+        })
+      }
+      batch.current.push(describe(el))
+    },
+    onInputCapture: (e: FormEvent) => {
+      const el = e.target as Control
+      if (el.getAttribute('aria-invalid') && el.validity?.valid) {
+        el.removeAttribute('aria-invalid')
+        if (!e.currentTarget.querySelector('[aria-invalid="true"]')) setMessage('')
+      }
+    },
+  }
+  const feedback = message ? (
+    <p className="formError" role="alert">
+      {message}
+    </p>
+  ) : null
+  return { form, feedback }
+}
 
 export function Modal({
   title,
@@ -32,10 +101,32 @@ export function Modal({
   children: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current!
+    // When one panel replaces another, keep returning focus to the control that opened the first.
+    const active = document.activeElement
+    const opener =
+      restoreTo ?? (active instanceof HTMLElement && active !== document.body ? active : null)
+    restoreTo = null
     dialog.showModal()
-    return () => dialog.close()
+    dialog
+      .querySelector<HTMLElement>(
+        'form input:not([type=hidden]):not([type=checkbox]):not(.file), form select, form textarea',
+      )
+      ?.focus()
+    return () => {
+      dialog.close()
+      restoreTo = opener
+      setTimeout(() => {
+        if (restoreTo !== opener) return // another panel opened and took over
+        restoreTo = null
+        if (document.querySelector('dialog[open]')) return
+        const target = opener?.isConnected
+          ? opener
+          : document.querySelector<HTMLElement>('main h1')
+        target?.focus()
+      })
+    }
   }, [])
   return (
     <dialog
@@ -141,10 +232,12 @@ function LocationInputs({ value, onChange }: { value: Place; onChange: (v: Place
     </div>
   )
 }
-export function FarmForm({ farm, save }: { farm?: Farm; save: (f: Farm) => void }) {
+export function FarmForm({ farm, save }: { farm?: Farm; save: (f: Farm) => unknown }) {
   const [location, set] = useState(farm?.location || place(cities[0]))
+  const v = useValidation()
   return (
     <form
+      {...v.form}
       onSubmit={(e) => {
         e.preventDefault()
         const name = String(new FormData(e.currentTarget).get('name')).trim()
@@ -172,6 +265,7 @@ export function FarmForm({ farm, save }: { farm?: Farm; save: (f: Farm) => void 
         {farm ? 'Changing the dashboard location leaves field locations unchanged. ' : ''}
         Coordinates are sent to the weather provider. Farm records stay in this browser.
       </small>
+      {v.feedback}
       <button className="primary">{farm ? 'Save settings' : 'Create farm'}</button>
     </form>
   )
@@ -185,8 +279,9 @@ export function FieldForm({
   farm: Farm
   current?: Field
   today: string
-  save: (f: Farm) => void
+  save: (f: Farm) => boolean | void
 }) {
+  const v = useValidation()
   const [f, set] = useState<Field>(
     () =>
       current || {
@@ -227,6 +322,7 @@ export function FieldForm({
   }
   return (
     <form
+      {...v.form}
       onSubmit={(e) => {
         e.preventDefault()
         submit()
@@ -338,13 +434,30 @@ export function FieldForm({
         </div>
       )}
       {changePlan && (
-        <label className="checklabel">
-          <input type="checkbox" checked={plan} onChange={(e) => enable(e.target.checked)} />
-          {current
-            ? 'Replace pending automatic reminders with the new schedule'
-            : 'Schedule crop tasks from today onwards'}
-        </label>
+        <div className="check">
+          <label className="checklabel">
+            <input
+              type="checkbox"
+              checked={plan}
+              aria-describedby="planHelp"
+              onChange={(e) => enable(e.target.checked)}
+            />
+            {current
+              ? 'Replace pending automatic reminders with the new schedule'
+              : 'Schedule crop tasks from today onwards'}
+          </label>
+          <small id="planHelp">
+            {current
+              ? plan
+                ? 'Open reminders Farmwise created for this field are rebuilt from the new dates, from today onwards. Tasks you added yourself and completed tasks are not changed.'
+                : 'Existing reminders keep their current dates. You can edit them in the calendar.'
+              : plan
+                ? 'Adds reminders for land preparation, establishment checks, fertilizer review, soil moisture and harvest. Reminders dated before today are skipped. You can edit or delete them later.'
+                : 'No reminders will be added. You can add tasks yourself in the calendar.'}
+          </small>
+        </div>
       )}
+      {v.feedback}
       <button className="primary">{current ? 'Save field' : 'Add field'}</button>
     </form>
   )
@@ -376,11 +489,13 @@ export function TaskForm({
   t?: Task
   field?: string
   date: string
-  save: (t: Task) => void
+  save: (t: Task) => unknown
   remove: () => void
 }) {
+  const v = useValidation()
   return (
     <form
+      {...v.form}
       onSubmit={(e) => {
         e.preventDefault()
         const d = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>
@@ -425,6 +540,7 @@ export function TaskForm({
         Notes
         <textarea name="note" maxLength={1000} rows={4} defaultValue={t?.note} />
       </label>
+      {v.feedback}
       <button className="primary">Save task</button>
       {t && (
         <button type="button" className="danger" onClick={remove}>
@@ -448,15 +564,17 @@ export function EntryForm({
   entry?: Entry
   field?: string
   today: string
-  save: (e: Entry) => void
+  save: (e: Entry) => unknown
   remove: () => void
   harvest?: boolean
 }) {
+  const v = useValidation()
   const [cat, set] = useState<Entry['category']>(
     entry?.category || (harvest ? 'Harvest' : 'Expense'),
   )
   return (
     <form
+      {...v.form}
       onSubmit={(e) => {
         e.preventDefault()
         const d = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>
@@ -536,30 +654,43 @@ export function EntryForm({
           harvest.
         </small>
       )}
+      {v.feedback}
       <button className="primary">Save activity</button>
       {entry && (
         <button type="button" className="danger" onClick={remove}>
+          <Trash2 size={16} />
           Delete activity
         </button>
       )}
     </form>
   )
 }
-export function Calculator({ f, create }: { f: Field; create: (t: Task) => void }) {
+export function Calculator({
+  f,
+  today = todayNG(),
+  create,
+}: {
+  f: Field
+  today?: string
+  create: (t: Task) => unknown
+}) {
   const [rate, R] = useState(0),
     [size, S] = useState(50),
-    [product, P] = useState('')
+    [product, P] = useState(''),
+    [date, D] = useState(today)
   const { bags, kg } = totalProduct(f, rate, size)
+  const v = useValidation()
   return (
     <form
+      {...v.form}
       onSubmit={(e) => {
         e.preventDefault()
         create({
           id: uid(),
           field: f.id,
-          date: new Date(Date.now() + 3600000).toISOString().slice(0, 10),
+          date,
           done: false,
-          title: 'Check ' + product + ' application',
+          title: 'Check ' + product.trim() + ' application',
           kind: 'Fertilizer',
           note:
             num(kg) +
@@ -581,6 +712,7 @@ export function Calculator({ f, create }: { f: Field; create: (t: Task) => void 
         <input
           required
           maxLength={40}
+          pattern=".*\S.*"
           value={product}
           onChange={(e) => P(e.target.value)}
           placeholder="Product name and grade"
@@ -621,7 +753,21 @@ export function Calculator({ f, create }: { f: Field; create: (t: Task) => void 
           </p>
         </div>
       )}
-      <button className="primary">Create task for today</button>
+      <label>
+        Task date
+        <input
+          type="date"
+          required
+          min="2000-01-01"
+          max="2099-12-31"
+          value={date}
+          onChange={(e) => D(e.target.value)}
+        />
+      </label>
+      {v.feedback}
+      <button className="primary">
+        {date === today ? 'Create task for today' : 'Create task'}
+      </button>
     </form>
   )
 }

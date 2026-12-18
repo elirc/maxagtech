@@ -93,7 +93,9 @@ export const cities: [string, number, number][] = [
   ['Yola, Adamawa', 9.2, 12.49],
 ]
 const name = z.string().trim().min(1).max(80)
-const date = z.iso.date().refine((x) => x >= '1900-01-01' && x <= '2200-12-31')
+const date = z.iso
+  .date()
+  .refine((x) => x >= '1900-01-01' && x <= '2200-12-31', { message: 'Date must be between 1900 and 2200' })
 const location = z.object({
   label: name,
   lat: z.number().min(4).max(14),
@@ -147,16 +149,34 @@ export const farmSchema = z
     tasks: z.array(task),
     entries: z.array(entry),
   })
-  .refine((f) => {
-    const all = [...f.fields, ...f.tasks, ...f.entries]
-    const ids = new Set(f.fields.map((x) => x.id))
-    return (
-      new Set(all.map((x) => x.id)).size === all.length &&
-      [...f.tasks, ...f.entries].every((x) => ids.has(x.field))
-    )
-  })
+  .refine(
+    (f) => {
+      const all = [...f.fields, ...f.tasks, ...f.entries]
+      return new Set(all.map((x) => x.id)).size === all.length
+    },
+    { message: 'Each field, task and record must have a unique id', path: ['id'] },
+  )
+  .refine(
+    (f) => {
+      const ids = new Set(f.fields.map((x) => x.id))
+      return [...f.tasks, ...f.entries].every((x) => ids.has(x.field))
+    },
+    { message: 'Every task and record must belong to a field in this farm', path: ['fields'] },
+  )
 export type Farm = z.infer<typeof farmSchema>
-export const uid = () => crypto.randomUUID()
+/** Random v4 UUID. `crypto.randomUUID` only exists in secure contexts (https/localhost), so a
+ * farm opened over plain http on a LAN IP falls back to getRandomValues, which is always present. */
+export function uid(): string {
+  const c = globalThis.crypto
+  if (typeof c?.randomUUID === 'function') return c.randomUUID()
+  const b = new Uint8Array(16)
+  if (typeof c?.getRandomValues === 'function') c.getRandomValues(b)
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256)
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+  return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20)
+}
 export function todayNG(now = new Date()) {
   return new Date(+now + 3600000).toISOString().slice(0, 10)
 }
@@ -169,18 +189,19 @@ export const fmt = (
 ) => new Date(s).toLocaleDateString('en-GB', { ...opts, timeZone: 'UTC' })
 export const full = (s: string) => fmt(s, { day: 'numeric', month: 'short', year: 'numeric' })
 export const num = (n: number) => n.toLocaleString('en-NG', { maximumFractionDigits: 2 })
-export const money = (n: number) => '₦' + num(n)
+export const money = (n: number) => (n < 0 ? '-₦' : '₦') + num(Math.abs(n))
 export const byDate = (a: { date: string }, b: { date: string }) => a.date.localeCompare(b.date)
 export function growth(f: Field, today: string) {
   const age = diff(today, f.start),
-    pct = Math.min(100, Math.max(0, Math.round((age / f.days) * 100)))
+    ratio = Math.min(1, Math.max(0, age / f.days)),
+    pct = Math.round(ratio * 100)
   const stage = f.closed
     ? 'Harvested'
     : age < 0
       ? 'Planned'
       : age >= f.days
         ? 'Check harvest'
-        : crops[f.crop].stages[pct < 15 ? 0 : pct < 45 ? 1 : pct < 60 ? 2 : pct < 85 ? 3 : 4]
+        : crops[f.crop].stages[ratio < 0.15 ? 0 : ratio < 0.45 ? 1 : ratio < 0.6 ? 2 : ratio < 0.85 ? 3 : 4]
   return { age, pct, stage, target: add(f.start, f.days) }
 }
 export function seasonal(p: Place) {
@@ -286,6 +307,81 @@ export function demo(today: string): Farm {
   }
 }
 export const totalProduct = (f: Field, rate: number, bag: number) => ({
-  kg: f.area * rate,
+  kg: Math.round(f.area * rate * 1000) / 1000,
   bags: Math.ceil(Number(((f.area * rate) / bag).toFixed(9))),
 })
+
+/** Open tasks dated before `today`, oldest first. */
+export function overdue(farm: Farm, today: string): Task[] {
+  return farm.tasks.filter((t) => !t.done && t.date < today).sort(byDate)
+}
+
+/** Open tasks dated after `today` and up to `today + days` inclusive, soonest first. */
+export function upcoming(farm: Farm, today: string, days = 7): Task[] {
+  const end = add(today, days)
+  return farm.tasks.filter((t) => !t.done && t.date > today && t.date <= end).sort(byDate)
+}
+
+export type Totals = { expense: number; sales: number; balance: number; kg: number; count: number }
+
+/** Sum money and harvest weight. Rounded to kobo / grams to hide float noise. */
+export function totals(entries: Entry[]): Totals {
+  let expense = 0,
+    sales = 0,
+    kg = 0
+  for (const e of entries) {
+    if (e.category === 'Expense') expense += e.amount
+    else if (e.category === 'Sale') sales += e.amount
+    else if (e.category === 'Harvest') kg += e.kg
+  }
+  const r = (n: number, d: number) => Math.round(n * d) / d
+  return {
+    expense: r(expense, 100),
+    sales: r(sales, 100),
+    balance: r(sales - expense, 100),
+    kg: r(kg, 1000),
+    count: entries.length,
+  }
+}
+
+/** Totals for one field's records plus harvested kg per hectare (0 when area is not positive). */
+export function fieldSummary(farm: Farm, field: Field): Totals & { yieldPerHa: number } {
+  const t = totals(farm.entries.filter((e) => e.field === field.id))
+  const yieldPerHa =
+    field.area > 0 && Number.isFinite(field.area) ? Math.round((t.kg / field.area) * 100) / 100 : 0
+  return { ...t, yieldPerHa }
+}
+
+/** One CSV cell: neutralise spreadsheet formulas, then RFC 4180 quote when needed. */
+function csvCell(v: string | number): string {
+  let s = String(v)
+  if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
+}
+
+/** Excel-friendly CSV (BOM, CRLF) of `entries`, oldest first; field id resolved to name and crop. */
+export function entriesCsv(farm: Farm, entries: Entry[]): string {
+  const fields = new Map(farm.fields.map((f) => [f.id, f]))
+  const rows: (string | number)[][] = [
+    ['Date', 'Field', 'Crop', 'Category', 'Amount (NGN)', 'Weight (kg)', 'Note'],
+  ]
+  for (const e of [...entries].sort(byDate)) {
+    const f = fields.get(e.field)
+    rows.push([e.date, f?.name ?? e.field, f?.crop ?? '', e.category, e.amount, e.kg, e.note])
+  }
+  return '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n'
+}
+
+/** A filename stem safe on Windows/Android/macOS; never empty, at most 60 chars. */
+export function safeFilename(name: string): string {
+  const s = String(name ?? '')
+    .replace(/\s+/g, ' ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '-')
+    .trim()
+    .replace(/^[.\s-]+|[.\s-]+$/g, '')
+    .slice(0, 60)
+    .replace(/[.\s-]+$/g, '')
+  if (!s || /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(s)) return 'farm'
+  return s
+}

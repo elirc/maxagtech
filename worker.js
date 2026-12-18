@@ -16,18 +16,28 @@ self.addEventListener('activate', (event) =>
   ),
 )
 self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url)
-  if (
-    event.request.method !== 'GET' ||
-    url.origin !== self.location.origin ||
-    !FILES.includes(url.pathname)
-  )
+  const request = event.request
+  const url = new URL(request.url)
+  // Only same-origin GETs. Cross-origin requests (the weather API) always go to the network.
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return
+  // Page loads (any extensionless path, e.g. '/?field=x' or a stale deep link): serve the cached
+  // app shell first, like '/', so the app opens offline; use the network only if it is missing.
+  if (request.mode === 'navigate' && !/\.[a-z0-9]+$/i.test(url.pathname)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(CACHE)
+        return (await cache.match('/')) || fetch(request)
+      })(),
+    )
     return
+  }
+  if (!FILES.includes(url.pathname)) return
+  // Built assets are versioned by the cache name, so cache-first is safe.
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE)
       const match = await cache.match(url.pathname)
-      return match || fetch(event.request)
+      return match || fetch(request)
     })(),
   )
 })
