@@ -678,6 +678,7 @@ function App() {
                 </div>
               </div>
             </div>
+            {!home && <h2 className="fw-sr">{closed ? 'Harvested fields' : 'Active fields'}</h2>}
             <section className={list ? 'fields rows' : 'fields'}>
               {shown.map((f) => (
                 <FieldCard key={f.id} field={f} farm={farm} today={today} open={() => openField(f)} />

@@ -8,7 +8,8 @@
     "start": "node build.mjs --serve",
     "build": "node build.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "node tests/e2e/run.mjs"
   },
   "engines": {
     "node": ">=22.16"
@@ -21,9 +22,10 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "esbuild": "0.25.12",
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
+    "esbuild": "0.25.12",
+    "playwright-core": "1.56.1",
     "typescript": "5.9.3"
   }
 }

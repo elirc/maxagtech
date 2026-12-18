@@ -1,0 +1,621 @@
+// End-to-end suite for Farmwise. Plain Node + node:assert, driven by playwright-core.
+//
+//   npm run test:e2e                 build, serve on a free port, run every scenario
+//   E2E_ONLY=records npm run test:e2e   run scenarios whose name contains "records"
+//   E2E_HEADED=1 npm run test:e2e    watch it run
+//
+// Browser: the installed Google Chrome (channel "chrome"); set E2E_CHANNEL="" to use a
+// Playwright-downloaded Chromium instead. playwright-core is a devDependency; if it is missing,
+// set PLAYWRIGHT_CORE to the path of its index.mjs.
+//
+// The weather API is never contacted: every non-local request is aborted and Open-Meteo calls
+// get a fixed forecast (one day has a null rain chance). Any console error or uncaught page
+// error fails the scenario it happened in.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+async function loadPlaywright() {
+  const candidates = [
+    process.env.PLAYWRIGHT_CORE && pathToFileURL(resolve(process.env.PLAYWRIGHT_CORE)).href,
+    'playwright-core',
+    pathToFileURL(join(root, 'test-results', 'package', 'index.mjs')).href,
+  ].filter(Boolean)
+  for (const c of candidates) {
+    try {
+      return await import(c)
+    } catch {}
+  }
+  throw Error('playwright-core not found: run npm install, or set PLAYWRIGHT_CORE')
+}
+
+// ---------- dates (West Africa Time, same as the app) ----------
+const todayNG = () => new Date(Date.now() + 3600000).toISOString().slice(0, 10)
+const add = (s, n) => new Date(Date.parse(s) + 86400000 * n).toISOString().slice(0, 10)
+const TODAY = todayNG()
+
+// ---------- weather fixture ----------
+function forecastFixture() {
+  const time = Array.from({ length: 7 }, (_, i) => add(TODAY, i))
+  return {
+    current: {
+      temperature_2m: 31.4,
+      relative_humidity_2m: 54,
+      wind_speed_10m: 9.6,
+      weather_code: 1,
+    },
+    daily: {
+      time,
+      weather_code: [1, 2, 3, 61, 95, 0, 0],
+      temperature_2m_max: [33, 34, 32, 30, 29, 33, 35],
+      temperature_2m_min: [22, 23, 22, 21, 21, 22, 23],
+      // Day 3 has no rain chance (Open-Meteo returns null for some days).
+      precipitation_probability_max: [10, 20, null, 70, 80, 5, 0],
+      precipitation_sum: [0, 0.4, 1.2, 8, 14, 0, 0],
+      wind_speed_10m_max: [12, 14, 15, 18, 22, 11, 10],
+    },
+  }
+}
+
+// ---------- server ----------
+function freePort() {
+  return new Promise((ok, fail) => {
+    const s = createServer()
+    s.on('error', fail)
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address()
+      s.close(() => ok(port))
+    })
+  })
+}
+async function startServer() {
+  const port = await freePort()
+  const env = { ...process.env, PORT: String(port) }
+  delete env.WEATHER_ENDPOINT
+  const child = spawn(process.execPath, ['build.mjs', '--serve'], { cwd: root, env })
+  let log = ''
+  await new Promise((ok, fail) => {
+    const timer = setTimeout(() => fail(Error('Server did not start:\n' + log)), 120000)
+    const onData = (b) => {
+      log += b
+      if (log.includes('http://127.0.0.1:' + port)) {
+        clearTimeout(timer)
+        ok()
+      }
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+    child.on('exit', (code) => {
+      clearTimeout(timer)
+      fail(Error('Build/server exited with ' + code + ':\n' + log))
+    })
+  })
+  return { base: 'http://127.0.0.1:' + port + '/', stop: () => child.kill() }
+}
+
+// ---------- harness ----------
+let browser, base
+const tests = []
+/** Contexts opened by the running scenario; closed (and checked for errors) after it. */
+let opened = []
+const test = (name, fn) => tests.push({ name, fn })
+
+/** A fresh, isolated browser context (empty storage) with network blocked and error capture. */
+async function open({ width = 390, height = 844, serviceWorkers = 'block', theme } = {}) {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    serviceWorkers,
+    acceptDownloads: true,
+    colorScheme: theme ?? 'light',
+  })
+  const errors = []
+  let weatherCalls = 0
+  await context.route('**/*', (route) => {
+    const url = route.request().url()
+    if (url.startsWith(base)) return route.continue()
+    if (url.includes('open-meteo.com')) {
+      weatherCalls++
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(forecastFixture()),
+      })
+    }
+    return route.abort()
+  })
+  const watch = (page) => {
+    page.setDefaultTimeout(15000)
+    page.on('pageerror', (e) => errors.push('pageerror: ' + e.message))
+    page.on('console', (m) => {
+      if (m.type() === 'error') errors.push('console.error: ' + m.text())
+    })
+    return page
+  }
+  context.on('page', watch)
+  const page = await context.newPage()
+  const h = helpers(page)
+  const t = {
+    context,
+    page,
+    ...h,
+    errors,
+    weatherCalls: () => weatherCalls,
+    async newPage() {
+      const p = await context.newPage()
+      return { page: p, ...helpers(p) }
+    },
+  }
+  opened.push(t)
+  return t
+}
+
+function helpers(page) {
+  const button = (name, exact = true) => page.getByRole('button', { name, exact })
+  return {
+    button,
+    async go(where) {
+      await page.goto(base + (where || ''))
+      await page.getByRole('heading', { level: 1 }).waitFor()
+    },
+    async nav(name) {
+      await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name, exact: true }).click()
+      await page.getByRole('heading', { level: 1, name: name === 'Overview' ? 'Farm overview' : name }).waitFor()
+    },
+    dialog: () => page.getByRole('dialog'),
+    async storage() {
+      return page.evaluate(() => JSON.parse(localStorage.getItem('farmwise-v1') || 'null'))
+    },
+    async toast(text) {
+      await page.locator('.toast').filter({ hasText: text }).waitFor()
+    },
+    async undo() {
+      await page.locator('.toast').getByRole('button', { name: 'Undo' }).click()
+    },
+    async overflow() {
+      return page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    },
+  }
+}
+
+// Shared flows ----------------------------------------------------------------------------
+async function createFarm(t, name = 'Kano Farm', town = 'Kano, Kano') {
+  await t.page.getByRole('button', { name: /^Farm menu:/ }).click()
+  await t.dialog().getByRole('button', { name: 'Create farm' }).click()
+  await t.page.getByLabel('Farm name').fill(name)
+  await t.page.getByLabel('Location', { exact: true }).selectOption({ label: town })
+  await t.dialog().getByRole('button', { name: 'Create farm' }).click()
+  await t.page.getByRole('button', { name: 'Farm menu: ' + name }).waitFor()
+  await t.dialog().waitFor({ state: 'detached' })
+}
+async function addField(t, name = 'Test plot', area = '2.5') {
+  await t.button('Add field').first().click()
+  await t.page.getByLabel('Field name').fill(name)
+  await t.page.getByLabel('Area (ha)').fill(area)
+  await t.dialog().getByRole('button', { name: 'Add field' }).click()
+  await t.page.getByRole('heading', { level: 1, name: 'My fields' }).waitFor()
+  await t.page.getByRole('heading', { level: 3, name }).waitFor()
+}
+async function logActivity(t, { category = 'Expense', amount, kg, note = '' }) {
+  await t.button('Log activity').click()
+  await t.dialog().getByLabel(/^Activity/).selectOption(category)
+  if (amount) await t.page.getByLabel('Total amount (₦)').fill(String(amount))
+  if (kg) await t.page.getByLabel('Harvested weight (kg)').fill(String(kg))
+  if (note) await t.page.getByLabel('Notes').fill(note)
+  await t.button('Save activity').click()
+  await t.dialog().waitFor({ state: 'detached' })
+}
+async function addTask(t, title, date) {
+  await t.button('Add task').first().click()
+  await t.page.getByLabel('Task', { exact: true }).fill(title)
+  await t.page.getByLabel('Due date').fill(date)
+  await t.button('Save task').click()
+  await t.dialog().waitFor({ state: 'detached' })
+}
+const statValue = (t, label) =>
+  t.page.locator('.stats > div').filter({ has: t.page.locator('small', { hasText: label }) }).locator('h3')
+
+// Scenarios -------------------------------------------------------------------------------
+for (const width of [390, 1440]) {
+  test('demo farm first load @' + width, async () => {
+    const t = await open({ width })
+    await t.go()
+    await t.page.getByRole('heading', { level: 1, name: 'Farm overview' }).waitFor()
+    await t.page.getByRole('button', { name: 'Farm menu: Demo Farm' }).waitFor()
+    for (const f of ['North Field', 'River Plot', 'East Field'])
+      await t.page.getByRole('heading', { level: 3, name: f }).waitFor()
+    await t.page.getByText('Sample weather').first().waitFor()
+    assert.equal(t.weatherCalls(), 0, 'demo farm must not call the weather API')
+    // Three demo tasks due today
+    assert.equal(await t.page.locator('.today [role=checkbox]').count(), 3)
+  })
+
+  test('create farm, fields, tasks, snooze, undo @' + width, async () => {
+    const t = await open({ width })
+    await t.go()
+    await createFarm(t)
+    // Weather comes from the fixture
+    await t.page.locator('.hero').getByText('31°C').waitFor()
+    await t.page.locator('.hero').getByText('Kano, Kano').waitFor()
+    await t.button('7-day forecast').click()
+    const rows = t.dialog().getByRole('row')
+    await rows.nth(3).waitFor()
+    assert.equal(await rows.count(), 8)
+    assert.match(await rows.nth(3).innerText(), /–/, 'null rain chance shows a dash')
+    await t.button('Close').click()
+
+    // Add field → generated tasks in Calendar
+    await addField(t)
+    await t.nav('Calendar')
+    for (const title of ['Confirm planting conditions', 'Check crop establishment', 'Check harvest readiness'])
+      await t.page.getByRole('checkbox', { name: title }).first().waitFor()
+    assert.equal(
+      await t.page.getByRole('checkbox', { name: 'Prepare field and test soil' }).count(),
+      0,
+      'reminders dated before today are skipped',
+    )
+
+    // Toggle done persists after reload
+    await t.page.getByRole('checkbox', { name: 'Confirm planting conditions' }).click()
+    await t.page.reload()
+    await t.page.getByRole('heading', { level: 1 }).waitFor()
+    const done = t.page.locator('.today').getByRole('checkbox', { name: 'Confirm planting conditions' })
+    assert.equal(await done.getAttribute('aria-checked'), 'true')
+
+    // Overdue task → snooze to tomorrow
+    await t.nav('Calendar')
+    await addTask(t, 'Old weeding', add(TODAY, -3))
+    await t.nav('Overview')
+    await t.page.getByRole('heading', { name: /Needs attention/ }).waitFor()
+    await t.page.getByText('1 overdue task').waitFor()
+    const line = t.page.locator('.today .fw-due small')
+    assert.ok(await line.evaluate((e) => e.scrollWidth <= e.clientWidth), 'overdue date is not cut off')
+    await t.nav('Calendar')
+    await t.page.getByLabel('Show tasks').selectOption('overdue')
+    await t.button('Reschedule Old weeding').click()
+    await t.page.getByRole('button', { name: /^Tomorrow, move to / }).click()
+    await t.toast('Moved to')
+    let farm = (await t.storage())[0]
+    assert.equal(farm.tasks.find((x) => x.title === 'Old weeding').date, add(TODAY, 1))
+    await t.page.getByText('No overdue tasks.').waitFor()
+
+    // Delete → Undo restores
+    await t.page.getByLabel('Show tasks').selectOption('open')
+    await t.page.locator('.task', { hasText: 'Old weeding' }).getByRole('button').first().click()
+    await t.button('Delete task').click()
+    await t.toast('Task deleted')
+    farm = (await t.storage())[0]
+    assert.ok(!farm.tasks.some((x) => x.title === 'Old weeding'))
+    await t.undo()
+    await t.toast('Restored')
+    farm = (await t.storage())[0]
+    assert.ok(farm.tasks.some((x) => x.title === 'Old weeding'), 'undo restores the task')
+    assert.equal(t.weatherCalls() > 0, true)
+  })
+
+  test('records, filters, CSV, field summary, calculator, harvest + undo @' + width, async () => {
+    const t = await open({ width })
+    await t.go()
+    await createFarm(t)
+    await addField(t)
+    await t.nav('Records')
+    await logActivity(t, { category: 'Expense', amount: 22000, note: '=SUM(A1:A9)' })
+    await logActivity(t, { category: 'Sale', amount: 50000, note: 'maize sale, "grade A"' })
+    await logActivity(t, { category: 'Harvest', kg: 123 })
+    assert.equal(await statValue(t, 'Total sales').innerText(), '₦50,000')
+    assert.equal(await statValue(t, 'Expenses').innerText(), '₦22,000')
+    assert.equal(await statValue(t, 'Cash balance').innerText(), '₦28,000')
+    assert.equal(await statValue(t, 'Harvested').innerText(), '123 kg')
+
+    // Per-field table
+    const row = t.page.locator('.fw-table tbody tr', { hasText: 'Test plot' })
+    assert.equal(await row.locator('td[data-label=Costs]').innerText(), '₦22,000')
+    assert.equal(await row.locator('td[data-label=Sales]').innerText(), '₦50,000')
+    assert.equal(await row.locator('td[data-label="kg/ha"]').innerText(), '49.2')
+
+    // Filters
+    await t.page.getByLabel('Category').selectOption('Sale')
+    await t.page.getByText('1 record matches this filter.').waitFor()
+    assert.equal(await t.page.locator('.fw-rec').count(), 1)
+    assert.equal(await statValue(t, 'Expenses').innerText(), '₦0')
+    await t.button('Clear filters').first().click()
+    assert.equal(await t.page.locator('.fw-rec').count(), 3)
+    await t.page.getByLabel('Search records').fill('maize')
+    await t.page.getByText('1 record matches this filter.').waitFor()
+    await t.page.getByLabel('Search records').fill('nothing-like-this')
+    await t.page.getByText('No records match these filters.').waitFor()
+    await t.button('Clear filters').first().click()
+
+    // CSV export
+    const [download] = await Promise.all([t.page.waitForEvent('download'), t.button('Export CSV').click()])
+    assert.match(download.suggestedFilename(), /^Kano Farm-records-\d{4}-\d{2}-\d{2}\.csv$/)
+    const csv = await readFile(await download.path(), 'utf8')
+    assert.equal(csv.charCodeAt(0), 0xfeff, 'CSV starts with a BOM')
+    const lines = csv.slice(1).split('\r\n')
+    assert.equal(lines[0], 'Date,Field,Crop,Category,Amount (NGN),Weight (kg),Note')
+    assert.equal(lines.length, 5, 'header + 3 rows + trailing newline')
+    assert.ok(lines.some((l) => l.endsWith(",'=SUM(A1:A9)")), 'formula is neutralised: ' + csv)
+    assert.ok(lines.some((l) => l.endsWith(',"maize sale, ""grade A"""')), 'quotes escaped')
+
+    // Field panel season summary
+    await t.nav('My fields')
+    await t.page.getByRole('button', { name: 'Test plot' }).click()
+    const summary = t.dialog().locator('dl.summary')
+    const dd = (label) => summary.locator('div', { has: t.page.locator('dt', { hasText: label }) }).locator('dd')
+    assert.equal(await dd('Costs').innerText(), '₦22,000')
+    assert.equal(await dd('Sales').innerText(), '₦50,000')
+    assert.equal(await dd('Balance').innerText(), '₦28,000')
+    assert.equal(await dd('Harvested').innerText(), '123 kg')
+    assert.equal(await dd('Yield').innerText(), '49.2 kg/ha')
+
+    // Fertilizer calculator creates a task
+    await t.button('Fertilizer calculator').click()
+    await t.page.getByPlaceholder('Product name and grade').fill('Urea')
+    await t.page.getByLabel('Product rate (kg/ha)').fill('45')
+    await t.dialog().getByText('112.5 kg for 2.5 ha').waitFor()
+    await t.button('Create task for today').click()
+    await t.toast('Task saved')
+    await t.nav('Calendar')
+    await t.page.getByRole('checkbox', { name: 'Check Urea application' }).waitFor()
+
+    // Mark season harvested → Undo
+    await t.nav('My fields')
+    await t.page.getByRole('button', { name: 'Test plot' }).click()
+    await t.button('Mark season harvested').click()
+    await t.dialog().getByText('Mark this season harvested').waitFor()
+    await t.button('Mark harvested').click()
+    await t.toast('Season marked harvested')
+    let farm = (await t.storage())[0]
+    assert.equal(farm.fields[0].closed, true)
+    const openBefore = farm.tasks.filter((x) => !x.done).length
+    assert.equal(openBefore, 0, 'open tasks removed')
+    await t.page.getByText('No matching fields.').or(t.page.getByText('Add a field to create a crop plan.')).waitFor()
+    await t.undo()
+    await t.toast('Restored')
+    farm = (await t.storage())[0]
+    assert.equal(farm.fields[0].closed, false)
+    assert.ok(farm.tasks.some((x) => x.title === 'Check Urea application'), 'tasks come back')
+  })
+}
+
+test('theme, backup export/import, invalid import @1440', async () => {
+  const t = await open({ width: 1440, height: 900 })
+  await t.go()
+  await createFarm(t)
+  // Dark theme persists after reload
+  await t.page.getByRole('button', { name: /^Farm menu:/ }).click()
+  await t.button('Dark').click()
+  assert.equal(await t.page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  assert.equal(await t.button('Dark').getAttribute('aria-pressed'), 'true')
+  await t.page.reload()
+  await t.page.getByRole('heading', { level: 1 }).waitFor()
+  assert.equal(await t.page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  assert.equal(
+    await t.page.locator('meta[name="theme-color"]').getAttribute('content'),
+    '#17211b',
+  )
+
+  // Export backup then import it → "(copy)" farm
+  await t.page.getByRole('button', { name: /^Farm menu:/ }).click()
+  const [download] = await Promise.all([t.page.waitForEvent('download'), t.button('Export backup').click()])
+  assert.match(download.suggestedFilename(), /^Kano Farm-\d{4}-\d{2}-\d{2}\.json$/)
+  const backup = JSON.parse(await readFile(await download.path(), 'utf8'))
+  assert.equal(backup.name, 'Kano Farm')
+  await t.page.locator('input[type=file]').setInputFiles(await download.path())
+  await t.page.getByRole('button', { name: 'Farm menu: Kano Farm (copy)' }).waitFor()
+  await t.toast('Farm imported')
+  const farms = await t.storage()
+  assert.deepEqual(
+    farms.map((f) => f.name),
+    ['Kano Farm (copy)', 'Kano Farm', 'Demo Farm'],
+  )
+  assert.notEqual(farms[0].id, farms[1].id)
+
+  // Invalid imports show a specific error
+  await t.page.getByRole('button', { name: /^Farm menu:/ }).click()
+  const input = t.page.locator('input[type=file]')
+  await input.setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{not json') })
+  await t.dialog().getByRole('alert').getByText(/This file is not JSON\./).waitFor()
+  await input.setInputFiles({
+    name: 'wrong.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...backup, location: { label: 'X', lat: 50, lon: 3 } })),
+  })
+  await t.dialog().getByRole('alert').getByText(/Problem: .*location\.lat/).waitFor()
+  assert.equal((await t.storage()).length, 3, 'nothing imported')
+})
+
+test('corrupt storage keeps good farms and shows a notice', async () => {
+  const t = await open({ width: 390 })
+  await t.go()
+  await createFarm(t, 'Good Farm', 'Ibadan, Oyo')
+  const farms = await t.storage()
+  await t.page.evaluate((list) => {
+    localStorage.setItem('farmwise-v1', JSON.stringify([list[0], { id: 'broken', name: 42 }]))
+  }, farms)
+  await t.page.reload()
+  await t.page.getByRole('alert').getByText('1 farm could not be read').waitFor()
+  await t.page.getByRole('button', { name: 'Farm menu: Good Farm' }).waitFor()
+  const keys = await t.page.evaluate(() => Object.keys(localStorage))
+  assert.ok(keys.some((k) => k.startsWith('farmwise-v1-corrupt-')), 'original kept as backup')
+  await t.page.getByRole('alert').getByRole('button', { name: 'Dismiss' }).click()
+  assert.equal(await t.page.getByText('could not be read').count(), 0)
+})
+
+test('two tabs stay in sync', async () => {
+  const t = await open({ width: 1440, height: 900 })
+  await t.go()
+  const other = await t.newPage()
+  await other.go()
+  await t.page.getByRole('checkbox', { name: 'Review top dressing' }).click()
+  await other.toast('Updated from another tab')
+  assert.equal(
+    await other.page.getByRole('checkbox', { name: 'Review top dressing' }).getAttribute('aria-checked'),
+    'true',
+  )
+  // And back the other way
+  await addField(other, 'Synced plot')
+  await t.toast('Updated from another tab')
+  await t.nav('My fields')
+  await t.page.getByRole('heading', { level: 3, name: 'Synced plot' }).waitFor()
+})
+
+test('calendar keyboard navigation', async () => {
+  const t = await open({ width: 1440, height: 900 })
+  await t.go()
+  await t.nav('Calendar')
+  const selected = t.page.locator('[role=gridcell][aria-selected=true]')
+  assert.equal(await selected.getAttribute('data-day'), TODAY)
+  await selected.focus()
+  await t.page.keyboard.press('ArrowRight')
+  assert.equal(await selected.getAttribute('data-day'), add(TODAY, 1))
+  assert.equal(await t.page.evaluate(() => document.activeElement?.getAttribute('data-day')), add(TODAY, 1))
+  await t.page.keyboard.press('ArrowDown')
+  assert.equal(await selected.getAttribute('data-day'), add(TODAY, 8))
+  await t.page.keyboard.press('ArrowLeft')
+  assert.equal(await selected.getAttribute('data-day'), add(TODAY, 7))
+  await t.page.keyboard.press('Enter')
+  await t.page.getByRole('heading', { level: 3, name: new RegExp(String(+add(TODAY, 7).slice(8))) }).first().waitFor()
+  assert.equal(await t.page.getByLabel('Show tasks').inputValue(), 'day')
+})
+
+test('alerts dialog: snooze menu Escape, focus return, heading order', async () => {
+  const t = await open({ width: 390 })
+  await t.go()
+  const bell = t.page.getByRole('button', { name: /^Notifications/ })
+  await bell.click()
+  await t.dialog().getByRole('button', { name: 'Reschedule Review top dressing' }).click()
+  await t.page.getByRole('button', { name: /^\+1 day, move to / }).waitFor()
+  await t.page.keyboard.press('Escape')
+  assert.equal(await t.page.locator('.fw-snooze-menu').count(), 0, 'menu closes')
+  assert.equal(await t.page.locator('dialog[open]').count(), 1, 'dialog stays open')
+  await t.page.keyboard.press('Escape')
+  await t.dialog().waitFor({ state: 'detached' })
+  assert.equal(await bell.evaluate((b) => b === document.activeElement), true, 'focus returns to the bell')
+  // Every page: headings never skip a level
+  for (const p of ['Overview', 'My fields', 'Calendar', 'Records', 'Guides']) {
+    await t.nav(p)
+    const skip = await t.page.evaluate(() => {
+      let last = 0
+      for (const h of document.querySelectorAll('main h1, main h2, main h3, main h4')) {
+        const l = +h.tagName[1]
+        if (last && l > last + 1) return h.tagName + ' ' + h.textContent
+        last = l
+      }
+      return ''
+    })
+    assert.equal(skip, '', p + ' skips a heading level')
+  }
+})
+
+test('no horizontal overflow at 320px', async () => {
+  const t = await open({ width: 320, height: 640 })
+  await t.go()
+  for (const p of ['Overview', 'My fields', 'Calendar', 'Records', 'Guides']) {
+    await t.nav(p)
+    assert.ok((await t.overflow()) <= 0, p + ' overflows at 320px by ' + (await t.overflow()) + 'px')
+  }
+  // Records with data, the list layout and an open field panel too
+  await t.nav('Records')
+  await logActivity(t, { category: 'Sale', amount: 1234567.89, note: 'A long note '.repeat(12) })
+  assert.ok((await t.overflow()) <= 0, 'Records with data overflows')
+  await t.nav('My fields')
+  await t.button('List view').click()
+  assert.ok((await t.overflow()) <= 0, 'list view overflows')
+  await t.page.getByRole('button', { name: 'River Plot' }).click()
+  const inner = await t.page.evaluate(() => {
+    const d = document.querySelector('dialog .inside')
+    return d.scrollWidth - d.clientWidth
+  })
+  assert.ok(inner <= 0, 'field panel overflows by ' + inner + 'px')
+})
+
+test('header fits with a long farm name at common widths', async () => {
+  const t = await open({ width: 390 })
+  await t.go()
+  await createFarm(t, 'Bello Family Farms Kaduna')
+  for (const width of [320, 360, 366, 375, 390, 412, 768, 1101]) {
+    await t.page.setViewportSize({ width, height: 800 })
+    assert.ok((await t.overflow()) <= 0, 'page overflows at ' + width + 'px')
+    const past = await t.page.evaluate(
+      () =>
+        document.querySelector('.profile > svg').getBoundingClientRect().right -
+        document.querySelector('.top').getBoundingClientRect().right,
+    )
+    assert.ok(past <= 0.5, 'farm menu sticks out ' + past + 'px at ' + width + 'px')
+  }
+})
+
+test('offline reload after service worker install', async () => {
+  const t = await open({ width: 390, serviceWorkers: 'allow' })
+  await t.go()
+  await t.page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready
+    if (!navigator.serviceWorker.controller)
+      await new Promise((ok) => navigator.serviceWorker.addEventListener('controllerchange', ok, { once: true }))
+    return reg.active?.state
+  })
+  await t.context.setOffline(true)
+  await t.page.reload()
+  await t.page.getByRole('heading', { level: 1, name: 'Farm overview' }).waitFor()
+  await t.page.getByRole('heading', { level: 3, name: 'North Field' }).waitFor()
+  // Images and fonts come from the cache too
+  const broken = await t.page.evaluate(async () => {
+    await document.fonts.ready
+    return [...document.images].filter((i) => !i.complete || !i.naturalWidth).map((i) => i.src)
+  })
+  assert.deepEqual(broken, [])
+  await t.nav('Records')
+  await logActivity(t, { category: 'Observation', note: 'Logged offline' })
+  await t.page.getByText('Logged offline').waitFor()
+})
+
+// Runner ----------------------------------------------------------------------------------
+const only = process.env.E2E_ONLY
+const selected = tests.filter((x) => !only || x.name.includes(only))
+const { chromium } = await loadPlaywright()
+const server = await startServer()
+base = server.base
+let failed = 0
+const started = Date.now()
+try {
+  browser = await chromium.launch({
+    channel: process.env.E2E_CHANNEL ?? 'chrome',
+    headless: !process.env.E2E_HEADED,
+    timeout: 90000,
+  })
+  console.log('Farmwise e2e against ' + base + ' (' + selected.length + ' scenarios)')
+  for (const { name, fn } of selected) {
+    const t0 = Date.now()
+    opened = []
+    try {
+      await fn()
+      const errors = opened.flatMap((t) => t.errors)
+      if (errors.length) throw Error('Console/page errors:\n  ' + errors.join('\n  '))
+      console.log('  ok   ' + name + ' (' + ((Date.now() - t0) / 1000).toFixed(1) + 's)')
+    } catch (e) {
+      failed++
+      const errors = opened.flatMap((t) => t.errors)
+      console.log('  FAIL ' + name + '\n' + String(e?.stack || e).replace(/^/gm, '       '))
+      if (errors.length && !String(e).startsWith('Error: Console/page errors'))
+        console.log('       also: ' + errors.join('\n       also: '))
+    } finally {
+      for (const t of opened) await t.context.close().catch(() => {})
+    }
+  }
+} finally {
+  await browser?.close().catch(() => {})
+  server.stop()
+}
+console.log(
+  (failed ? failed + ' failed, ' : '') +
+    (selected.length - failed) +
+    ' passed in ' +
+    ((Date.now() - started) / 1000).toFixed(0) +
+    's',
+)
+process.exitCode = failed ? 1 : 0

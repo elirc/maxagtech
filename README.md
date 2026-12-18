@@ -11,7 +11,7 @@ npm ci
 npm run dev
 ```
 
-Open [the local app](http://127.0.0.1:5173). The development command builds once, then serves the files. Run `npm run build` after editing, and reload after the service worker updates. The `PORT` environment variable changes the local port. Use `npm test` and `npm run typecheck` to check changes.
+Open [the local app](http://127.0.0.1:5173). The development command builds once, then serves the files. Run `npm run build` after editing, and reload after the service worker updates. The `PORT` environment variable changes the local port. Use `npm test` and `npm run typecheck` to check changes. `npm run test:e2e` builds the app, serves it on a free local port and runs the browser tests in tests/e2e with the installed Google Chrome. The weather API is replaced by a fixed forecast, so no network is needed. Set `E2E_ONLY=<text>` to run matching scenarios, `E2E_HEADED=1` to watch, or `E2E_CHANNEL=` to use a Playwright-downloaded Chromium.
 
 To publish, run `npm run build` and serve the contents of `dist/` at the root of a dedicated HTTPS origin. Serve sw.js with revalidation enabled. GPS, offline caching and installation require a secure origin, including localhost for development. Visit online once and let the service worker finish before going offline. Opening index.html directly from disk is unsupported.
 

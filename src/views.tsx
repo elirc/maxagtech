@@ -201,7 +201,8 @@ export function Tasks({
                         Overdue{today ? ' ' + diff(today, t.date) + 'd' : ''}
                       </span>
                     )}
-                    {f ? f.name : 'Unknown field'} · {dates ? full(t.date) : f ? f.crop : t.kind}
+                    {f ? f.name : 'Unknown field'} ·{' '}
+                    <span className="fw-nowrap">{dates ? full(t.date) : f ? f.crop : t.kind}</span>
                   </small>
                 </div>
               </button>
@@ -382,9 +383,9 @@ export function Calendar({
           >
             <ChevronLeft aria-hidden />
           </button>
-          <h3 id={titleId} aria-live="polite">
+          <h2 id={titleId} className="fw-cal-title" aria-live="polite">
             {fmt(month, { month: 'long', year: 'numeric' })}
-          </h3>
+          </h2>
           <button
             className="icon fw-44"
             aria-label="Next month"
@@ -510,12 +511,11 @@ export function Calendar({
             <div key={d} className="fw-group">
               <h4 className={'fw-dhead' + (d < today && mode !== 'done' ? ' fw-dhead-late' : '')}>
                 <span>
-                  {fmt(d, {
-                    weekday: 'short',
-                    day: 'numeric',
-                    month: 'short',
-                    year: d.slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric',
-                  })}
+                  {/* Built from parts: en-GB adds a comma after the weekday only when a year is
+                      included, which made "Thu 3 Dec" and "Fri, 8 Jan 2027" inconsistent. */}
+                  {fmt(d, { weekday: 'short' }) +
+                    ' ' +
+                    (d.slice(0, 4) === today.slice(0, 4) ? fmt(d) : full(d))}
                 </span>
                 <small>{relative(d, today)}</small>
               </h4>
