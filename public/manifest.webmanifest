@@ -1,0 +1,13 @@
+{
+  "name": "Farmwise Nigeria",
+  "short_name": "Farmwise",
+  "description": "Crop planning and field records",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#136441",
+  "background_color": "#f7f8f5",
+  "icons": [
+    { "src": "/leaf-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/leaf-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
