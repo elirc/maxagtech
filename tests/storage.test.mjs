@@ -9,6 +9,9 @@ import {
   loadPrefs,
   savePrefs,
   pruneWeatherCache,
+  corruptCopies,
+  readCorruptCopy,
+  removeCorruptCopy,
 } from '../src/storage.ts'
 
 // Minimal in-memory Web Storage + window event stubs (Node has neither by default).
@@ -200,4 +203,49 @@ test('pruneWeatherCache keeps listed forecasts and all non-weather keys', () => 
   assert.equal(store.getItem(keep), null)
   store.failGet = true
   assert.doesNotThrow(() => pruneWeatherCache([]))
+})
+
+test('unreadable data that cannot be copied is handed back instead of being lost', () => {
+  const raw = JSON.stringify([farmA, { ...farmB, fields: [{ ...farmB.fields[0], crop: 'Yam' }] }])
+  store.setItem(FARMS_KEY, raw)
+  store.failSet = true
+  const r = loadFarms()
+  assert.equal(r.recovered, 1)
+  assert.equal(r.unsaved, raw)
+  assert.equal(store.getItem(FARMS_KEY), raw)
+})
+
+test('cached forecasts make way for a copy of unreadable data', () => {
+  const weather = 'https://api.open-meteo.com/v1/forecast?latitude=1'
+  store.setItem(weather, '{}')
+  store.setItem(FARMS_KEY, '{bad')
+  const set = store.setItem.bind(store)
+  store.setItem = (k, v) => {
+    if (store.map.has(weather)) throw new Error('QuotaExceededError')
+    set(k, v)
+  }
+  assert.equal(loadFarms().unsaved, undefined)
+  assert.equal(corruptCopies().length, 1)
+})
+
+test('copies of unreadable data are listed once, readable and removable', () => {
+  store.setItem(FARMS_KEY, '{bad')
+  loadFarms()
+  loadFarms()
+  const [copy, ...more] = corruptCopies()
+  assert.equal(more.length, 0)
+  assert.equal(readCorruptCopy(copy.key), '{bad')
+  removeCorruptCopy(FARMS_KEY)
+  assert.equal(readCorruptCopy(FARMS_KEY), null)
+  assert.equal(store.getItem(FARMS_KEY), '{bad')
+  removeCorruptCopy(copy.key)
+  assert.deepEqual(corruptCopies(), [])
+})
+
+test('forecasts cached from a same-origin weather proxy are pruned too', () => {
+  store.setItem('/api/forecast?latitude=1&longitude=2', '{}')
+  store.setItem('/api/forecast?latitude=3&longitude=4', '{}')
+  store.setItem('farmwise-prefs', '{}')
+  pruneWeatherCache(['/api/forecast?latitude=3&longitude=4'])
+  assert.deepEqual([...store.map.keys()], ['/api/forecast?latitude=3&longitude=4', 'farmwise-prefs'])
 })

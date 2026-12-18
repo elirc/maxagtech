@@ -26,7 +26,57 @@ function parseFarms(raw: string): { farms: Farm[]; dropped: number } {
   return { farms, dropped }
 }
 
-export function loadFarms(): { farms: Farm[]; failure: boolean; recovered: number } {
+const CORRUPT_PREFIX = FARMS_KEY + '-corrupt-'
+
+/** Untouched copies of data that could not be read, newest first. */
+export function corruptCopies(): { key: string; time: number }[] {
+  try {
+    const list: { key: string; time: number }[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key?.startsWith(CORRUPT_PREFIX))
+        list.push({ key, time: Number(key.slice(CORRUPT_PREFIX.length)) || 0 })
+    }
+    return list.sort((a, b) => b.time - a.time)
+  } catch {
+    return []
+  }
+}
+export function readCorruptCopy(key: string): string | null {
+  try {
+    return key.startsWith(CORRUPT_PREFIX) ? localStorage.getItem(key) : null
+  } catch {
+    return null
+  }
+}
+export function removeCorruptCopy(key: string): void {
+  try {
+    if (key.startsWith(CORRUPT_PREFIX)) localStorage.removeItem(key)
+  } catch {}
+}
+/** Store `raw` under a new key. Cached forecasts are dropped if that is what it takes to fit. */
+function keepCopy(raw: string): boolean {
+  if (corruptCopies().some((c) => readCorruptCopy(c.key) === raw)) return true
+  for (const retry of [false, true]) {
+    if (retry) pruneWeatherCache([])
+    try {
+      localStorage.setItem(CORRUPT_PREFIX + Date.now(), raw)
+      return true
+    } catch {}
+  }
+  return false
+}
+
+/**
+ * `unsaved` is set when some data could not be read AND no copy of it could be stored. The
+ * caller must not save until the user has that text, because saving would destroy it.
+ */
+export function loadFarms(): {
+  farms: Farm[]
+  failure: boolean
+  recovered: number
+  unsaved?: string
+} {
   let raw: string | null
   try {
     raw = localStorage.getItem(FARMS_KEY)
@@ -35,16 +85,13 @@ export function loadFarms(): { farms: Farm[]; failure: boolean; recovered: numbe
   }
   if (raw == null) return { farms: [demo(todayNG())], failure: false, recovered: 0 }
   const { farms, dropped } = parseFarms(raw)
-  if (dropped) {
-    // Keep the untouched original so nothing is lost if the next save overwrites it.
-    try {
-      localStorage.setItem(FARMS_KEY + '-corrupt-' + Date.now(), raw)
-    } catch {}
-  }
+  // Keep the untouched original so nothing is lost when the next save overwrites it.
+  const kept = !dropped || keepCopy(raw)
   return {
     farms: farms.length ? farms : [demo(todayNG())],
     failure: false,
     recovered: dropped,
+    ...(kept ? {} : { unsaved: raw }),
   }
 }
 
@@ -90,13 +137,16 @@ export function savePrefs(p: Prefs): void {
   } catch {}
 }
 
-/** Remove cached forecasts (keys are the request URL) except those in `keep`. */
+/**
+ * Remove cached forecasts except those in `keep`. Keys are the request URL, which is relative
+ * when WEATHER_ENDPOINT is a same-origin proxy.
+ */
 export function pruneWeatherCache(keep: string[]): void {
   try {
     const stale: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
-      if (k && /^https?:\/\//.test(k) && !keep.includes(k)) stale.push(k)
+      if (k && /^https?:\/\/|^\/.*[?&]latitude=/.test(k) && !keep.includes(k)) stale.push(k)
     }
     for (const k of stale) localStorage.removeItem(k)
   } catch {}

@@ -191,6 +191,41 @@ export const full = (s: string) => fmt(s, { day: 'numeric', month: 'short', year
 export const num = (n: number) => n.toLocaleString('en-NG', { maximumFractionDigits: 2 })
 export const money = (n: number) => (n < 0 ? '-₦' : '₦') + num(Math.abs(n))
 export const byDate = (a: { date: string }, b: { date: string }) => a.date.localeCompare(b.date)
+type Item = { id: string }
+function undoList<T extends Item>(before: T[], after: T[], now: T[]): T[] {
+  const old = new Map(before.map((x) => [x.id, x]))
+  const changed = new Map(after.map((x) => [x.id, x]))
+  const out = now.map((x) => {
+    const a = old.get(x.id),
+      b = changed.get(x.id)
+    if (!a || !b || a === b) return x
+    // Put back only the properties the action changed, so later edits to others survive.
+    const back = { ...x }
+    for (const k of Object.keys(a) as (keyof T)[])
+      if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) back[k] = a[k]
+    return back
+  })
+  before.forEach((x, i) => {
+    if (!changed.has(x.id) && !out.some((y) => y.id === x.id))
+      out.splice(Math.min(i, out.length), 0, x)
+  })
+  return out
+}
+/**
+ * Reverse one action (the step from `before` to `after`) on the farm as it is `now`: removed
+ * records come back and changed ones are reset, while anything done since then is kept.
+ */
+export function undoChange(before: Farm, after: Farm, now: Farm): Farm {
+  const fields = undoList(before.fields, after.fields, now.fields)
+  const ids = new Set(fields.map((f) => f.id))
+  const here = (x: { field: string }) => ids.has(x.field)
+  return {
+    ...now,
+    fields,
+    tasks: undoList(before.tasks, after.tasks, now.tasks).filter(here),
+    entries: undoList(before.entries, after.entries, now.entries).filter(here),
+  }
+}
 export function growth(f: Field, today: string) {
   const age = diff(today, f.start),
     ratio = Math.min(1, Math.max(0, age / f.days)),

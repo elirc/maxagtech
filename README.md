@@ -11,7 +11,7 @@ npm ci
 npm run dev
 ```
 
-Open [the local app](http://127.0.0.1:5173). The development command builds once, then serves the files. Run `npm run build` after editing, and reload after the service worker updates. The `PORT` environment variable changes the local port. Use `npm test` and `npm run typecheck` to check changes. `npm run test:e2e` builds the app, serves it on a free local port and runs the browser tests in tests/e2e with the installed Google Chrome. The weather API is replaced by a fixed forecast, so no network is needed. Set `E2E_ONLY=<text>` to run matching scenarios, `E2E_HEADED=1` to watch, or `E2E_CHANNEL=` to use a Playwright-downloaded Chromium.
+Open [the local app](http://127.0.0.1:5173). The development command builds once, then serves the files. Run `npm run build` after editing, and reload after the service worker updates. The `PORT` environment variable changes the local port. Use `npm test` and `npm run typecheck` to check changes. `npm run test:e2e` builds the app, serves it on a free local port and runs the browser tests in tests/e2e with the installed Google Chrome. The weather API is replaced by a fixed forecast, so no network is needed. Set `E2E_ONLY=<text>` to run matching scenarios, `E2E_HEADED=1` to watch, `E2E_WORKERS=1` on a slow computer (two scenarios run at once by default), or `E2E_CHANNEL=` to use a Playwright-downloaded Chromium.
 
 To publish, run `npm run build` and serve the contents of `dist/` at the root of a dedicated HTTPS origin. Serve sw.js with revalidation enabled. GPS, offline caching and installation require a secure origin, including localhost for development. Visit online once and let the service worker finish before going offline. Opening index.html directly from disk is unsupported.
 
@@ -22,6 +22,8 @@ To publish, run `npm run build` and serve the contents of `dist/` at the root of
 3. Open a field to see planting and harvest checks, local weather and the fertilizer calculator. Enter a product weight per hectare approved for one application. Confirm that grade, crop stage and conditions are appropriate before applying. Bags are rounded up for purchasing only.
 4. Enter expenses, sales, observations and harvests under **Records**. Record multiple pickings separately. After the final harvest, mark the season harvested from the field page. Add a fresh field record for the next cycle. Cash balance is recorded sales minus recorded expenses. Harvest weight is the sum of recorded pickings.
 5. Use the farm menu to export a JSON backup and save it somewhere private. Import creates a separate copy. Backups include field coordinates, notes and financial data. Anyone using this browser profile can access all local farms. Avoid public devices, concurrent editing in several tabs and private browsing. Clearing site data can erase records.
+
+See [docs/CHANGES.md](docs/CHANGES.md) for the December 2026 improvements.
 
 ## Decisions and limitations
 

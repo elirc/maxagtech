@@ -169,14 +169,37 @@ export function Tasks({
 }: TaskProps & { items: Task[]; dates?: boolean; empty?: string; today?: string }) {
   const [menu, setMenu] = useState<string>()
   const toggles = useRef(new Map<string, HTMLButtonElement | null>())
-  const shut = (id: string, focus = true) => {
+  const shut = (id: string) => {
     setMenu(undefined)
-    if (focus) toggles.current.get(id)?.focus()
+    toggles.current.get(id)?.focus()
+  }
+  const root = useRef<HTMLDivElement>(null)
+  // Close on an outside press. Blur alone is not enough: Safari does not focus clicked buttons.
+  useEffect(() => {
+    if (!menu) return
+    const press = (e: PointerEvent) => {
+      if (!(e.target as Element).closest?.('.fw-snooze')) setMenu(undefined)
+    }
+    document.addEventListener('pointerdown', press)
+    return () => document.removeEventListener('pointerdown', press)
+  }, [menu])
+  // The moved task may have left this list; keep keyboard focus near where it was.
+  function refocus(id: string, index: number) {
+    setTimeout(() => {
+      const left = root.current?.querySelectorAll<HTMLElement>('.fw-snooze-btn')
+      const own = toggles.current.get(id)
+      const target = own?.isConnected ? own : left?.[Math.min(index, left.length - 1)]
+      ;(
+        target ||
+        document.querySelector<HTMLElement>('dialog[open] .modalHead button') ||
+        document.querySelector<HTMLElement>('main h1')
+      )?.focus()
+    })
   }
   return (
-    <div className="tasks">
+    <div className="tasks" ref={root}>
       {items.length ? (
-        items.map((t) => {
+        items.map((t, index) => {
           const f = farm.fields.find((x) => x.id === t.field),
             Icon = taskIcons[t.kind] ?? ClipboardList
           const late = today !== undefined && !t.done && t.date < today
@@ -210,8 +233,8 @@ export function Tasks({
                 <div
                   className="fw-snooze"
                   onBlur={(e) => {
-                    if (menu === t.id && !e.currentTarget.contains(e.relatedTarget as Node))
-                      setMenu(undefined)
+                    const to = e.relatedTarget as Node | null
+                    if (menu === t.id && to && !e.currentTarget.contains(to)) setMenu(undefined)
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Escape' && menu === t.id) {
@@ -251,7 +274,8 @@ export function Tasks({
                             autoFocus={n === 1}
                             onClick={() => {
                               snooze(t, diff(next, t.date))
-                              shut(t.id, false)
+                              setMenu(undefined)
+                              refocus(t.id, index)
                             }}
                           >
                             {label}

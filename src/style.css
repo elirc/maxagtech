@@ -1042,6 +1042,13 @@ main > .warning {
 .tip p {
   margin: 6px 0 0;
 }
+main > .tip.notice {
+  margin: 20px 0 0;
+  align-items: center;
+}
+main > .tip.notice p {
+  margin: 0;
+}
 .tip button {
   margin-top: 8px;
 }

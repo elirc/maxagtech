@@ -13,6 +13,7 @@
 // error fails the scenario it happened in.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
@@ -102,7 +103,7 @@ async function startServer() {
 let browser, base
 const tests = []
 /** Contexts opened by the running scenario; closed (and checked for errors) after it. */
-let opened = []
+const scenario = new AsyncLocalStorage()
 const test = (name, fn) => tests.push({ name, fn })
 
 /** A fresh, isolated browser context (empty storage) with network blocked and error capture. */
@@ -150,7 +151,7 @@ async function open({ width = 390, height = 844, serviceWorkers = 'block', theme
       return { page: p, ...helpers(p) }
     },
   }
-  opened.push(t)
+  scenario.getStore().push(t)
   return t
 }
 
@@ -574,6 +575,104 @@ test('offline reload after service worker install', async () => {
   await t.page.getByText('Logged offline').waitFor()
 })
 
+test('undo reverses only its own change', async () => {
+  const t = await open({ width: 1440, height: 900 })
+  await t.go()
+  await t.page.locator('.today').getByText('Review top dressing').click()
+  await t.button('Delete task').click()
+  await t.toast('Task deleted')
+  await t.page.getByRole('checkbox', { name: 'Check soil moisture' }).first().click()
+  await t.undo()
+  await t.toast('Restored')
+  const [farm] = await t.storage()
+  const tasks = farm.tasks.filter((x) => x.date === TODAY)
+  assert.equal(tasks.find((x) => x.title === 'Review top dressing')?.done, false)
+  assert.equal(tasks.find((x) => x.title === 'Check soil moisture')?.done, true)
+})
+
+test('undo works while a dialog is open', async () => {
+  const t = await open({ width: 390 })
+  await t.go()
+  await t.page.getByRole('button', { name: /^Notifications/ }).click()
+  const before = (await t.storage())[0].tasks
+  await t.dialog().getByRole('button', { name: 'Reschedule Review top dressing' }).click()
+  await t.dialog().getByRole('button', { name: /^\+1 day/ }).click()
+  await t.dialog().locator('.toast').getByRole('button', { name: 'Undo' }).click()
+  await t.toast('Restored')
+  assert.equal(await t.dialog().count(), 1)
+  assert.deepEqual((await t.storage())[0].tasks, before)
+})
+
+test('snoozing keeps keyboard focus in the list', async () => {
+  const t = await open({ width: 1440, height: 900 })
+  await t.go()
+  await t.page.getByRole('button', { name: 'Reschedule Review top dressing' }).focus()
+  await t.page.keyboard.press('Enter')
+  await t.page.keyboard.press('Enter')
+  await t.toast('Moved to')
+  await t.page.waitForFunction(() => document.activeElement?.matches('.fw-snooze-btn'))
+})
+
+test('unreadable data is never overwritten when no copy fits', async () => {
+  const t = await open({ width: 390 })
+  await t.go()
+  const raw = '[{"id":"future","name":"Yam farm"}]'
+  await t.page.evaluate((x) => localStorage.setItem('farmwise-v1', x), raw)
+  await t.page.addInitScript(() => {
+    const set = Storage.prototype.setItem
+    Storage.prototype.setItem = function (k, v) {
+      if (k.includes('-corrupt-')) throw new DOMException('full', 'QuotaExceededError')
+      return set.call(this, k, v)
+    }
+  })
+  await t.page.reload()
+  const alert = t.page.getByRole('alert')
+  await alert.getByText('Changes are not being saved').waitFor()
+  await t.page.getByRole('checkbox').first().click()
+  assert.equal(await t.page.evaluate(() => localStorage.getItem('farmwise-v1')), raw)
+  const [file] = await Promise.all([
+    t.page.waitForEvent('download'),
+    alert.getByRole('button', { name: 'Download' }).click(),
+  ])
+  assert.equal(await readFile(await file.path(), 'utf8'), raw)
+  await t.page.waitForFunction(
+    (x) => localStorage.getItem('farmwise-v1') !== x,
+    raw,
+  )
+})
+
+test('odd shortcut links open the overview', async () => {
+  const t = await open({ width: 390 })
+  for (const q of ['__proto__', 'hasOwnProperty', 'nope']) {
+    await t.go('?page=' + q)
+    await t.page.getByRole('heading', { level: 1, name: 'Farm overview' }).waitFor()
+  }
+  await t.go('?page=calendar')
+  await t.page.getByRole('heading', { level: 1, name: 'Calendar' }).waitFor()
+})
+
+test('a new version offers a reload', async () => {
+  const t = await open({ width: 390, serviceWorkers: 'allow' })
+  await t.go()
+  await t.page.evaluate(async () => {
+    await navigator.serviceWorker.ready
+    if (!navigator.serviceWorker.controller)
+      await new Promise((ok) =>
+        navigator.serviceWorker.addEventListener('controllerchange', ok, { once: true }),
+      )
+  })
+  assert.equal(await t.page.getByText('new version of Farmwise').count(), 0, 'not on first install')
+  await t.page.reload()
+  await t.page.getByRole('heading', { level: 1 }).waitFor()
+  await t.page.evaluate(() =>
+    navigator.serviceWorker.dispatchEvent(new Event('controllerchange')),
+  )
+  await t.page.getByText('new version of Farmwise').waitFor()
+  assert.ok((await t.overflow()) <= 0)
+  await t.button('Reload').click()
+  await t.page.getByText('new version of Farmwise').waitFor({ state: 'detached' })
+})
+
 // Runner ----------------------------------------------------------------------------------
 const only = process.env.E2E_ONLY
 const selected = tests.filter((x) => !only || x.name.includes(only))
@@ -582,6 +681,24 @@ const server = await startServer()
 base = server.base
 let failed = 0
 const started = Date.now()
+async function runScenario({ name, fn }) {
+  const t0 = Date.now()
+  const opened = []
+  try {
+    await scenario.run(opened, fn)
+    const errors = opened.flatMap((t) => t.errors)
+    if (errors.length) throw Error('Console/page errors:\n  ' + errors.join('\n  '))
+    console.log('  ok   ' + name + ' (' + ((Date.now() - t0) / 1000).toFixed(1) + 's)')
+  } catch (e) {
+    failed++
+    const errors = opened.flatMap((t) => t.errors)
+    console.log('  FAIL ' + name + '\n' + String(e?.stack || e).replace(/^/gm, '       '))
+    if (errors.length && !String(e).startsWith('Error: Console/page errors'))
+      console.log('       also: ' + errors.join('\n       also: '))
+  } finally {
+    for (const t of opened) await t.context.close().catch(() => {})
+  }
+}
 try {
   browser = await chromium.launch({
     channel: process.env.E2E_CHANNEL ?? 'chrome',
@@ -589,24 +706,13 @@ try {
     timeout: 90000,
   })
   console.log('Farmwise e2e against ' + base + ' (' + selected.length + ' scenarios)')
-  for (const { name, fn } of selected) {
-    const t0 = Date.now()
-    opened = []
-    try {
-      await fn()
-      const errors = opened.flatMap((t) => t.errors)
-      if (errors.length) throw Error('Console/page errors:\n  ' + errors.join('\n  '))
-      console.log('  ok   ' + name + ' (' + ((Date.now() - t0) / 1000).toFixed(1) + 's)')
-    } catch (e) {
-      failed++
-      const errors = opened.flatMap((t) => t.errors)
-      console.log('  FAIL ' + name + '\n' + String(e?.stack || e).replace(/^/gm, '       '))
-      if (errors.length && !String(e).startsWith('Error: Console/page errors'))
-        console.log('       also: ' + errors.join('\n       also: '))
-    } finally {
-      for (const t of opened) await t.context.close().catch(() => {})
-    }
+  // Scenarios have isolated storage, so a few can share the browser side by side.
+  const queue = [...selected]
+  const worker = async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) await runScenario(next)
   }
+  const workers = Math.max(1, Number(process.env.E2E_WORKERS) || 2)
+  await Promise.all(Array.from({ length: workers }, worker))
 } finally {
   await browser?.close().catch(() => {})
   server.stop()

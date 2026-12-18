@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   AlertTriangle,
@@ -34,23 +34,28 @@ import {
   farmSchema,
   fieldSummary,
   fmt,
+  full,
   money,
   num,
   overdue,
   safeFilename,
   todayNG,
   uid,
+  undoChange,
   upcoming,
   type Farm,
   type Field,
   type Task,
 } from './model'
 import {
+  corruptCopies,
   downloadFile,
   loadFarms,
   loadPrefs,
   onExternalChange,
   pruneWeatherCache,
+  readCorruptCopy,
+  removeCorruptCopy,
   saveFarms,
   savePrefs,
   type Prefs,
@@ -117,6 +122,11 @@ function App() {
   const skipSave = useRef(initial.failure)
   const [storage, setStorage] = useState<'' | 'read' | 'write'>(initial.failure ? 'read' : '')
   const [recovered, setRecovered] = useState(initial.recovered)
+  // Unreadable saved data that could not be copied. Saving would destroy it, so nothing is
+  // written until the user has downloaded it.
+  const [unsaved, setUnsaved] = useState(initial.unsaved)
+  const [copies, setCopies] = useState(corruptCopies)
+  const [updated, setUpdated] = useState(false)
   const [prefs, setPrefs] = useState(loadPrefs)
   const [today, setToday] = useState(todayNG())
   const [page, go] = useState<Page>('Overview'),
@@ -157,12 +167,21 @@ function App() {
     return () => clearInterval(i)
   }, [])
   useEffect(() => {
+    if (unsaved !== undefined) return
     if (skipSave.current) {
       skipSave.current = false
       return
     }
     setStorage(saveFarms(farms) ? '' : 'write')
-  }, [farms])
+  }, [farms, unsaved])
+  useEffect(() => {
+    // A new version has taken over the offline cache; this page still runs the old code.
+    const sw = navigator.serviceWorker
+    if (!sw?.controller) return
+    const ready = () => setUpdated(true)
+    sw.addEventListener('controllerchange', ready)
+    return () => sw.removeEventListener('controllerchange', ready)
+  }, [])
   useEffect(
     () =>
       onExternalChange((next) => {
@@ -183,8 +202,8 @@ function App() {
     )
     // Manifest shortcuts: /?page=calendar, /?action=log|task|field
     const q = new URLSearchParams(location.search)
-    const target = pageParams[q.get('page') || '']
-    if (target) go(target)
+    const wanted = q.get('page') || ''
+    if (Object.hasOwn(pageParams, wanted)) go(pageParams[wanted])
     const action = q.get('action')
     if (action === 'log') openEntry()
     else if (action === 'task') openTask()
@@ -233,14 +252,13 @@ function App() {
     setAll([f, ...farmsRef.current.filter((x) => x.id !== f.id)])
     navigate('Overview')
   }
-  /** Put a previous copy of one farm back, wherever it is now. */
-  function restoreFarm(prev: Farm) {
+  /** Reverse one change to a farm, keeping everything done since. */
+  function revert(before: Farm, after: Farm) {
     const cur = farmsRef.current
-    setAll(
-      cur.some((f) => f.id === prev.id)
-        ? cur.map((f) => (f.id === prev.id ? prev : f))
-        : [prev, ...cur],
-    )
+    const now = cur.find((f) => f.id === before.id)
+    const result = now && farmSchema.safeParse(undoChange(before, after, now))
+    if (!result?.success) return tell('This change can no longer be undone')
+    setAll(cur.map((f) => (f === now ? result.data : f)))
     tell('Restored')
   }
   /**
@@ -259,8 +277,9 @@ function App() {
       setError('Check all fields and try again.')
       return false
     }
-    setAll([result.data, ...cur.slice(1)])
-    if (message) tell(message, undo ? () => restoreFarm(before) : undefined)
+    const after = result.data
+    setAll([after, ...cur.slice(1)])
+    if (message) tell(message, undo ? () => revert(before, after) : undefined)
     if (!keepOpen) close()
     return true
   }
@@ -274,9 +293,13 @@ function App() {
     if (!target) return
     const rest = before.filter((f) => f.id !== id)
     const wasCurrent = before[0].id === id
-    setAll(rest.length ? rest : [demo(todayNG())])
+    const sample = rest.length ? undefined : demo(todayNG())
+    setAll(sample ? [sample] : rest)
     tell(target.name + ' deleted', () => {
-      setAll(before)
+      // Drop the stand-in sample farm unless it has been used since.
+      const now = farmsRef.current.filter((f) => f !== sample && f.id !== id)
+      now.splice(Math.min(before.indexOf(target), now.length), 0, target)
+      setAll(now)
       tell('Restored')
     })
     if (wasCurrent || !rest.length) navigate('Overview')
@@ -393,6 +416,9 @@ function App() {
   // A panel about a field that no longer exists (deleted here or in another tab) closes itself.
   const current =
     panel && ['field', 'editField', 'calc'].includes(panel) && !field ? undefined : panel
+  useEffect(() => {
+    if (panel && !current) show(undefined)
+  }, [panel, current])
   const titles: Record<Panel, string> = {
     farm: 'Your farms',
     settings: 'Farm settings',
@@ -427,6 +453,36 @@ function App() {
     </button>
   )
   const summary = field && fieldSummary(farm, field)
+  // An open dialog makes the rest of the page inert, so the toast has to live inside it.
+  const toasts: ReactNode = (
+    <div className="toasts" role="status" aria-live="polite">
+      {toast && (
+        <div
+          key={toast.id}
+          className="toast"
+          onMouseEnter={() => setHoldToast(true)}
+          onMouseLeave={() => setHoldToast(false)}
+          onFocus={() => setHoldToast(true)}
+          onBlur={() => setHoldToast(false)}
+        >
+          <Check size={18} aria-hidden="true" />
+          <span>{toast.message}</span>
+          {toast.undo && (
+            <button
+              className="undo"
+              onClick={() => {
+                const undo = toast.undo!
+                setToast(undefined)
+                undo()
+              }}
+            >
+              Undo
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
   const lateShown = late.slice(0, due.length ? 2 : 3)
   return (
     <>
@@ -491,12 +547,39 @@ function App() {
               : 'Your last change couldn’t be saved: browser storage is full or blocked. Export your farm to keep your changes.'}
           </p>
         )}
-        {recovered > 0 && (
+        {updated && (
+          <div className="tip notice" role="status">
+            <p>A new version of Farmwise is ready. Your saved records are kept.</p>
+            <button className="secondary" onClick={() => location.reload()}>
+              Reload
+            </button>
+          </div>
+        )}
+        {unsaved !== undefined && (
+          <div className="warning notice" role="alert">
+            <p>
+              Some saved farm data could not be read, and there is no room to keep a copy of it.
+              Changes are not being saved, so the original is safe. Download it to continue.
+            </p>
+            <button
+              className="secondary"
+              onClick={() => {
+                downloadFile('farmwise-unreadable-' + todayNG() + '.txt', unsaved, 'text/plain')
+                setUnsaved(undefined)
+                setRecovered(0)
+              }}
+            >
+              <Download size={16} />
+              Download
+            </button>
+          </div>
+        )}
+        {recovered > 0 && unsaved === undefined && (
           <div className="warning notice" role="alert">
             <p>
               {plural(recovered, 'farm')} could not be read and{' '}
               {recovered === 1 ? 'was' : 'were'} set aside. The unreadable data was kept as a
-              backup copy in this browser’s storage, so nothing was deleted.
+              backup copy. You can download it from the farm menu.
             </p>
             <button className="icon" aria-label="Dismiss" onClick={() => setRecovered(0)}>
               <X size={18} />
@@ -797,6 +880,44 @@ function App() {
                 Records are stored in this browser only. Export regularly to protect against device
                 loss or cleared data.
               </p>
+              {copies.map((c) => (
+                <div key={c.key} className="farmItem">
+                  <button
+                    className="farmRow"
+                    onClick={() => {
+                      const text = readCorruptCopy(c.key)
+                      if (text) downloadFile(c.key + '.txt', text, 'text/plain')
+                    }}
+                  >
+                    <span>
+                      Unreadable data
+                      <small>
+                        Set aside{' '}
+                        {c.time ? full(todayNG(new Date(c.time))) : 'earlier'} · Tap to download
+                      </small>
+                    </span>
+                    <Download size={18} />
+                  </button>
+                  <button
+                    className="icon danger"
+                    aria-label="Delete unreadable data"
+                    onClick={() =>
+                      ask(
+                        'Delete this copy of unreadable data? Download it first if you may want it repaired. This cannot be undone.',
+                        () => {
+                          removeCorruptCopy(c.key)
+                          setCopies(corruptCopies())
+                          show('farm')
+                        },
+                        'Delete copy',
+                        true,
+                      )
+                    }
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                </div>
+              ))}
               <div className="two">
                 <button className="secondary" onClick={() => exportFarm(farm)}>
                   <Download size={16} />
@@ -1069,35 +1190,10 @@ function App() {
               </div>
             </div>
           )}
+          {toasts}
         </Modal>
       )}
-      <div className="toasts" role="status" aria-live="polite">
-        {toast && (
-          <div
-            key={toast.id}
-            className="toast"
-            onMouseEnter={() => setHoldToast(true)}
-            onMouseLeave={() => setHoldToast(false)}
-            onFocus={() => setHoldToast(true)}
-            onBlur={() => setHoldToast(false)}
-          >
-            <Check size={18} aria-hidden="true" />
-            <span>{toast.message}</span>
-            {toast.undo && (
-              <button
-                className="undo"
-                onClick={() => {
-                  const undo = toast.undo!
-                  setToast(undefined)
-                  undo()
-                }}
-              >
-                Undo
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      {!current && toasts}
     </>
   )
 }
