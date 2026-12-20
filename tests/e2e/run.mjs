@@ -1,21 +1,34 @@
 // End-to-end suite for Farmwise. Plain Node + node:assert, driven by playwright-core.
 //
-//   npm run test:e2e                 build, serve on a free port, run every scenario
-//   E2E_ONLY=records npm run test:e2e   run scenarios whose name contains "records"
-//   E2E_HEADED=1 npm run test:e2e    watch it run
+//   node tests/e2e/run.mjs              build into a temporary folder, serve it on a free port,
+//                                       run every scenario, delete the folder
+//   E2E_ONLY=records,undo ...           run scenarios whose name contains any of these words
+//   E2E_SKIP_BUILD=1 ...                serve an existing build instead: E2E_DIST (default ./dist)
+//   E2E_DIST=C:/tmp/fw ...              with E2E_SKIP_BUILD, the folder to serve
+//   E2E_KEEP=1 ...                      keep the temporary build and print its path
+//   E2E_HEADED=1 ...                    watch it run
+//   E2E_WORKERS=1 ...                   scenarios side by side (default 2)
+//   E2E_TIMEOUT=30000 ...               per-action timeout in ms (default 20000)
+//   E2E_BUILD_TIMEOUT=900 ...           seconds allowed for the build (default 600)
+//   E2E_NEW=0 ...                       skip the scenarios in more.mjs
+//   E2E_LIST=1 ...                      print scenario names and exit
+//
+// Each run builds into its own folder, so runs never overwrite ./dist or each other. Prefer
+// `node tests/e2e/run.mjs` to `npm run test:e2e` on a busy computer: npm adds 30 s or more.
 //
 // Browser: the installed Google Chrome (channel "chrome"); set E2E_CHANNEL="" to use a
 // Playwright-downloaded Chromium instead. playwright-core is a devDependency; if it is missing,
 // set PLAYWRIGHT_CORE to the path of its index.mjs.
 //
 // The weather API is never contacted: every non-local request is aborted and Open-Meteo calls
-// get a fixed forecast (one day has a null rain chance). Any console error or uncaught page
-// error fails the scenario it happened in.
+// get a fixed forecast (one day has a null rain chance) unless a scenario passes `weather` to
+// open(). Any console error or uncaught page error fails the scenario it happened in.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { readFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -63,40 +76,91 @@ function forecastFixture() {
   }
 }
 
-// ---------- server ----------
-function freePort() {
+// ---------- build + server ----------
+/** Builds the app into `dir` with `node build.mjs` (no npm), without a weather endpoint. */
+function buildInto(dir) {
+  const env = { ...process.env, DIST_DIR: dir }
+  delete env.WEATHER_ENDPOINT
+  const seconds = Number(process.env.E2E_BUILD_TIMEOUT) || 600
+  const child = spawn(process.execPath, [join(root, 'build.mjs')], { cwd: root, env })
+  let log = ''
   return new Promise((ok, fail) => {
-    const s = createServer()
-    s.on('error', fail)
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address()
-      s.close(() => ok(port))
+    const timer = setTimeout(() => {
+      child.kill()
+      fail(Error('Build took longer than ' + seconds + ' s (set E2E_BUILD_TIMEOUT):\n' + log))
+    }, seconds * 1000)
+    child.stdout.on('data', (b) => (log += b))
+    child.stderr.on('data', (b) => (log += b))
+    child.on('exit', (code) => {
+      clearTimeout(timer)
+      if (code === 0) ok(log.trim())
+      else fail(Error('Build failed with exit code ' + code + ':\n' + log))
     })
   })
 }
-async function startServer() {
-  const port = await freePort()
-  const env = { ...process.env, PORT: String(port) }
-  delete env.WEATHER_ENDPOINT
-  const child = spawn(process.execPath, ['build.mjs', '--serve'], { cwd: root, env })
-  let log = ''
-  await new Promise((ok, fail) => {
-    const timer = setTimeout(() => fail(Error('Server did not start:\n' + log)), 120000)
-    const onData = (b) => {
-      log += b
-      if (log.includes('http://127.0.0.1:' + port)) {
-        clearTimeout(timer)
-        ok()
-      }
+const mime = {
+  html: 'text/html',
+  txt: 'text/plain; charset=utf-8',
+  webmanifest: 'application/manifest+json',
+  css: 'text/css',
+  js: 'text/javascript',
+  svg: 'image/svg+xml',
+  webp: 'image/webp',
+  woff2: 'font/woff2',
+  png: 'image/png',
+}
+/** Serves `dir` like build.mjs --serve: no-cache, extensionless paths get the app shell. */
+function serve(dir) {
+  const server = createServer(async (req, res) => {
+    try {
+      const path = req.url.split('?')[0]
+      const filename = path === '/' || !/\.[a-z0-9]+$/i.test(path) ? 'index.html' : path.slice(1)
+      if (!/^[a-z0-9_.-]+$/i.test(filename) || !mime[filename.split('.').pop()]) throw Error()
+      const body = await readFile(join(dir, filename))
+      res.writeHead(200, { 'Content-Type': mime[filename.split('.').pop()], 'Cache-Control': 'no-cache' })
+      res.end(body)
+    } catch {
+      res.writeHead(404)
+      res.end('Not found')
     }
-    child.stdout.on('data', onData)
-    child.stderr.on('data', onData)
-    child.on('exit', (code) => {
-      clearTimeout(timer)
-      fail(Error('Build/server exited with ' + code + ':\n' + log))
-    })
   })
-  return { base: 'http://127.0.0.1:' + port + '/', stop: () => child.kill() }
+  return new Promise((ok, fail) => {
+    server.on('error', fail)
+    server.listen(0, '127.0.0.1', () =>
+      ok({ base: 'http://127.0.0.1:' + server.address().port + '/', stop: () => server.close() }),
+    )
+  })
+}
+async function startServer() {
+  let dir,
+    temporary = false
+  if (process.env.E2E_SKIP_BUILD) {
+    dir = resolve(process.env.E2E_DIST || join(root, 'dist'))
+    await access(join(dir, 'index.html')).catch(() => {
+      throw Error('E2E_SKIP_BUILD: no build in ' + dir + ' (set E2E_DIST or build first)')
+    })
+    console.log('Serving the existing build in ' + dir)
+  } else {
+    dir = await mkdtemp(join(tmpdir(), 'farmwise-e2e-'))
+    temporary = true
+    const t0 = Date.now()
+    console.log('Building into ' + dir + ' …')
+    await buildInto(dir).catch(async (e) => {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+      throw e
+    })
+    console.log('Built in ' + ((Date.now() - t0) / 1000).toFixed(0) + 's')
+  }
+  const server = await serve(dir)
+  return {
+    base: server.base,
+    async stop() {
+      server.stop()
+      if (!temporary) return
+      if (process.env.E2E_KEEP) console.log('Build kept in ' + dir)
+      else await rm(dir, { recursive: true, force: true }).catch(() => {})
+    },
+  }
 }
 
 // ---------- harness ----------
@@ -106,13 +170,40 @@ const tests = []
 const scenario = new AsyncLocalStorage()
 const test = (name, fn) => tests.push({ name, fn })
 
-/** A fresh, isolated browser context (empty storage) with network blocked and error capture. */
-async function open({ width = 390, height = 844, serviceWorkers = 'block', theme } = {}) {
+/**
+ * Weather API answers for open({ weather }): 'ok' (the fixture), 'error' (HTTP 500), 'malformed'
+ * (200 with a body that is not a forecast), 'down' (network failure), or a function of the call
+ * number (1, 2, …) returning one of those names or { status, body }.
+ */
+function weatherReply(mode, n) {
+  const m = typeof mode === 'function' ? mode(n) : mode
+  if (m === 'down') return 'abort'
+  if (m === 'error') return { status: 500, body: '{"error":true,"reason":"test"}' }
+  if (m === 'malformed') return { status: 200, body: '{"current":{"temperature_2m":"hot"},"daily":[]}' }
+  if (m && typeof m === 'object') return m
+  return { status: 200, body: JSON.stringify(forecastFixture()) }
+}
+const timeout = Number(process.env.E2E_TIMEOUT) || 20000
+
+/**
+ * A fresh, isolated browser context (empty storage) with network blocked and error capture.
+ * `ignore`: regular expressions for console errors this scenario expects (e.g. a failed request).
+ */
+async function open({
+  width = 390,
+  height = 844,
+  serviceWorkers = 'block',
+  theme,
+  weather = 'ok',
+  ignore = [],
+  geolocation,
+} = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
     serviceWorkers,
     acceptDownloads: true,
     colorScheme: theme ?? 'light',
+    ...(geolocation ? { geolocation, permissions: ['geolocation'] } : {}),
   })
   const errors = []
   let weatherCalls = 0
@@ -120,20 +211,21 @@ async function open({ width = 390, height = 844, serviceWorkers = 'block', theme
     const url = route.request().url()
     if (url.startsWith(base)) return route.continue()
     if (url.includes('open-meteo.com')) {
-      weatherCalls++
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(forecastFixture()),
-      })
+      const reply = weatherReply(weather, ++weatherCalls)
+      if (reply === 'abort') return route.abort('internetdisconnected')
+      return route.fulfill({ contentType: 'application/json', ...reply })
     }
     return route.abort()
   })
   const watch = (page) => {
-    page.setDefaultTimeout(15000)
+    page.setDefaultTimeout(timeout)
     page.on('pageerror', (e) => errors.push('pageerror: ' + e.message))
     page.on('console', (m) => {
-      if (m.type() === 'error') errors.push('console.error: ' + m.text())
+      if (m.type() !== 'error') return
+      const text = m.text()
+      // A blocked or failed weather request is reported by the browser itself, not the app.
+      if (ignore.some((r) => r.test(text))) return
+      errors.push('console.error: ' + text)
     })
     return page
   }
@@ -217,6 +309,18 @@ async function addTask(t, title, date) {
   await t.button('Save task').click()
   await t.dialog().waitFor({ state: 'detached' })
 }
+/** Calendar list mode: the "Show tasks" buttons are named like "Open 4" or "Overdue 1". */
+async function showTasks(t, mode) {
+  await t.page
+    .getByRole('group', { name: 'Show tasks' })
+    .getByRole('button', { name: new RegExp('^' + mode + '\\b') })
+    .click()
+}
+/** On phones (≤760px) the Records category, field and date selects sit behind "Filters". */
+async function openFilters(t) {
+  const btn = t.page.locator('.fw-filter-btn')
+  if ((await btn.isVisible()) && (await btn.getAttribute('aria-expanded')) !== 'true') await btn.click()
+}
 const statValue = (t, label) =>
   t.page.locator('.stats > div').filter({ has: t.page.locator('small', { hasText: label }) }).locator('h3')
 
@@ -260,11 +364,13 @@ for (const width of [390, 1440]) {
       'reminders dated before today are skipped',
     )
 
-    // Toggle done persists after reload
-    await t.page.getByRole('checkbox', { name: 'Confirm planting conditions' }).click()
+    // Toggle done persists after reload (reload keeps the Calendar page; the Overview shows it)
+    await t.page.getByRole('checkbox', { name: /^Confirm planting conditions/ }).click()
+    await t.toast('Marked done')
     await t.page.reload()
-    await t.page.getByRole('heading', { level: 1 }).waitFor()
-    const done = t.page.locator('.today').getByRole('checkbox', { name: 'Confirm planting conditions' })
+    await t.page.getByRole('heading', { level: 1, name: 'Calendar' }).waitFor()
+    await t.nav('Overview')
+    const done = t.page.locator('.today').getByRole('checkbox', { name: /^Confirm planting conditions/ })
     assert.equal(await done.getAttribute('aria-checked'), 'true')
 
     // Overdue task → snooze to tomorrow
@@ -276,8 +382,8 @@ for (const width of [390, 1440]) {
     const line = t.page.locator('.today .fw-due small')
     assert.ok(await line.evaluate((e) => e.scrollWidth <= e.clientWidth), 'overdue date is not cut off')
     await t.nav('Calendar')
-    await t.page.getByLabel('Show tasks').selectOption('overdue')
-    await t.button('Reschedule Old weeding').click()
+    await showTasks(t, 'Overdue')
+    await t.button('Move Old weeding').click()
     await t.page.getByRole('button', { name: /^Tomorrow, move to / }).click()
     await t.toast('Moved to')
     let farm = (await t.storage())[0]
@@ -285,7 +391,7 @@ for (const width of [390, 1440]) {
     await t.page.getByText('No overdue tasks.').waitFor()
 
     // Delete → Undo restores
-    await t.page.getByLabel('Show tasks').selectOption('open')
+    await showTasks(t, 'Open')
     await t.page.locator('.task', { hasText: 'Old weeding' }).getByRole('button').first().click()
     await t.button('Delete task').click()
     await t.toast('Task deleted')
@@ -319,13 +425,15 @@ for (const width of [390, 1440]) {
     assert.equal(await row.locator('td[data-label="kg/ha"]').innerText(), '49.2')
 
     // Filters
+    await openFilters(t)
     await t.page.getByLabel('Category').selectOption('Sale')
     await t.page.getByText('1 record matches this filter.').waitFor()
     assert.equal(await t.page.locator('.fw-rec').count(), 1)
     assert.equal(await statValue(t, 'Expenses').innerText(), '₦0')
     await t.button('Clear filters').first().click()
     assert.equal(await t.page.locator('.fw-rec').count(), 3)
-    await t.page.getByLabel('Search records').fill('maize')
+    // (Search also matches field, crop and category, so use a word only the note has.)
+    await t.page.getByLabel('Search records').fill('grade')
     await t.page.getByText('1 record matches this filter.').waitFor()
     await t.page.getByLabel('Search records').fill('nothing-like-this')
     await t.page.getByText('No records match these filters.').waitFor()
@@ -337,14 +445,14 @@ for (const width of [390, 1440]) {
     const csv = await readFile(await download.path(), 'utf8')
     assert.equal(csv.charCodeAt(0), 0xfeff, 'CSV starts with a BOM')
     const lines = csv.slice(1).split('\r\n')
-    assert.equal(lines[0], 'Date,Field,Crop,Category,Amount (NGN),Weight (kg),Note')
+    assert.equal(lines[0], 'Date,Field,Crop,Category,Amount (NGN),Weight (kg),Note,Type')
     assert.equal(lines.length, 5, 'header + 3 rows + trailing newline')
-    assert.ok(lines.some((l) => l.endsWith(",'=SUM(A1:A9)")), 'formula is neutralised: ' + csv)
-    assert.ok(lines.some((l) => l.endsWith(',"maize sale, ""grade A"""')), 'quotes escaped')
+    assert.ok(lines.some((l) => l.includes(",'=SUM(A1:A9),")), 'formula is neutralised: ' + csv)
+    assert.ok(lines.some((l) => l.includes(',"maize sale, ""grade A""",')), 'quotes escaped')
 
     // Field panel season summary
     await t.nav('My fields')
-    await t.page.getByRole('button', { name: 'Test plot' }).click()
+    await t.page.getByRole('button', { name: 'Test plot', exact: true }).click()
     const summary = t.dialog().locator('dl.summary')
     const dd = (label) => summary.locator('div', { has: t.page.locator('dt', { hasText: label }) }).locator('dd')
     assert.equal(await dd('Costs').innerText(), '₦22,000')
@@ -353,19 +461,23 @@ for (const width of [390, 1440]) {
     assert.equal(await dd('Harvested').innerText(), '123 kg')
     assert.equal(await dd('Yield').innerText(), '49.2 kg/ha')
 
-    // Fertilizer calculator creates a task
-    await t.button('Fertilizer calculator').click()
+    // Fertilizer calculator creates a task, then returns to the field panel
+    await t.button('Farm calculators').click()
+    await t.page.getByRole('tab', { name: 'Fertilizer' }).click()
     await t.page.getByPlaceholder('Product name and grade').fill('Urea')
     await t.page.getByLabel('Product rate (kg/ha)').fill('45')
     await t.dialog().getByText('112.5 kg for 2.5 ha').waitFor()
     await t.button('Create task for today').click()
     await t.toast('Task saved')
+    assert.equal(await t.page.locator('dialog[open] .modalHead h2').innerText(), 'Test plot')
+    await t.button('Close').click()
+    await t.dialog().waitFor({ state: 'detached' })
     await t.nav('Calendar')
-    await t.page.getByRole('checkbox', { name: 'Check Urea application' }).waitFor()
+    await t.page.getByRole('checkbox', { name: /^Check Urea application/ }).waitFor()
 
     // Mark season harvested → Undo
     await t.nav('My fields')
-    await t.page.getByRole('button', { name: 'Test plot' }).click()
+    await t.page.getByRole('button', { name: 'Test plot', exact: true }).click()
     await t.button('Mark season harvested').click()
     await t.dialog().getByText('Mark this season harvested').waitFor()
     await t.button('Mark harvested').click()
@@ -452,10 +564,10 @@ test('two tabs stay in sync', async () => {
   await t.go()
   const other = await t.newPage()
   await other.go()
-  await t.page.getByRole('checkbox', { name: 'Review top dressing' }).click()
+  await t.page.getByRole('checkbox', { name: /^Review top dressing/ }).click()
   await other.toast('Updated from another tab')
   assert.equal(
-    await other.page.getByRole('checkbox', { name: 'Review top dressing' }).getAttribute('aria-checked'),
+    await other.page.getByRole('checkbox', { name: /^Review top dressing/ }).getAttribute('aria-checked'),
     'true',
   )
   // And back the other way
@@ -481,7 +593,9 @@ test('calendar keyboard navigation', async () => {
   assert.equal(await selected.getAttribute('data-day'), add(TODAY, 7))
   await t.page.keyboard.press('Enter')
   await t.page.getByRole('heading', { level: 3, name: new RegExp(String(+add(TODAY, 7).slice(8))) }).first().waitFor()
-  assert.equal(await t.page.getByLabel('Show tasks').inputValue(), 'day')
+  const day = new Date(add(TODAY, 7) + 'T12:00:00Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+  const pressed = t.page.getByRole('group', { name: 'Show tasks' }).locator('[aria-pressed=true]')
+  assert.match(await pressed.innerText(), new RegExp('^' + day), 'the list shows the chosen day')
 })
 
 test('alerts dialog: snooze menu Escape, focus return, heading order', async () => {
@@ -489,7 +603,7 @@ test('alerts dialog: snooze menu Escape, focus return, heading order', async () 
   await t.go()
   const bell = t.page.getByRole('button', { name: /^Notifications/ })
   await bell.click()
-  await t.dialog().getByRole('button', { name: 'Reschedule Review top dressing' }).click()
+  await t.dialog().getByRole('button', { name: 'Move Review top dressing' }).click()
   await t.page.getByRole('button', { name: /^\+1 day, move to / }).waitFor()
   await t.page.keyboard.press('Escape')
   assert.equal(await t.page.locator('.fw-snooze-menu').count(), 0, 'menu closes')
@@ -576,18 +690,21 @@ test('offline reload after service worker install', async () => {
 })
 
 test('undo reverses only its own change', async () => {
+  // Ticking a task replaces the "Task deleted" toast with its own Undo: that Undo must reverse
+  // only the tick and leave the deletion in place.
   const t = await open({ width: 1440, height: 900 })
   await t.go()
   await t.page.locator('.today').getByText('Review top dressing').click()
   await t.button('Delete task').click()
   await t.toast('Task deleted')
-  await t.page.getByRole('checkbox', { name: 'Check soil moisture' }).first().click()
+  await t.page.getByRole('checkbox', { name: /^Check soil moisture/ }).first().click()
+  await t.toast('Marked done')
   await t.undo()
   await t.toast('Restored')
   const [farm] = await t.storage()
   const tasks = farm.tasks.filter((x) => x.date === TODAY)
-  assert.equal(tasks.find((x) => x.title === 'Review top dressing')?.done, false)
-  assert.equal(tasks.find((x) => x.title === 'Check soil moisture')?.done, true)
+  assert.equal(tasks.find((x) => x.title === 'Review top dressing'), undefined, 'still deleted')
+  assert.equal(tasks.find((x) => x.title === 'Check soil moisture')?.done, false, 'tick undone')
 })
 
 test('undo works while a dialog is open', async () => {
@@ -595,7 +712,7 @@ test('undo works while a dialog is open', async () => {
   await t.go()
   await t.page.getByRole('button', { name: /^Notifications/ }).click()
   const before = (await t.storage())[0].tasks
-  await t.dialog().getByRole('button', { name: 'Reschedule Review top dressing' }).click()
+  await t.dialog().getByRole('button', { name: 'Move Review top dressing' }).click()
   await t.dialog().getByRole('button', { name: /^\+1 day/ }).click()
   await t.dialog().locator('.toast').getByRole('button', { name: 'Undo' }).click()
   await t.toast('Restored')
@@ -606,7 +723,7 @@ test('undo works while a dialog is open', async () => {
 test('snoozing keeps keyboard focus in the list', async () => {
   const t = await open({ width: 1440, height: 900 })
   await t.go()
-  await t.page.getByRole('button', { name: 'Reschedule Review top dressing' }).focus()
+  await t.page.getByRole('button', { name: 'Move Review top dressing' }).focus()
   await t.page.keyboard.press('Enter')
   await t.page.keyboard.press('Enter')
   await t.toast('Moved to')
@@ -673,9 +790,36 @@ test('a new version offers a reload', async () => {
   await t.page.getByText('new version of Farmwise').waitFor({ state: 'detached' })
 })
 
+// More scenarios (wave 2) -----------------------------------------------------------------
+if (process.env.E2E_NEW !== '0') {
+  const { default: register } = await import('./more.mjs')
+  register({
+    test,
+    open,
+    assert,
+    readFile,
+    TODAY,
+    add,
+    forecastFixture,
+    createFarm,
+    addField,
+    logActivity,
+    addTask,
+    statValue,
+    showTasks,
+    openFilters,
+    base: () => base,
+  })
+}
+
 // Runner ----------------------------------------------------------------------------------
-const only = process.env.E2E_ONLY
-const selected = tests.filter((x) => !only || x.name.includes(only))
+const only = (process.env.E2E_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean)
+const selected = tests.filter((x) => !only.length || only.some((o) => x.name.includes(o)))
+if (process.env.E2E_LIST) {
+  for (const x of selected) console.log(x.name)
+  process.exit(0)
+}
+if (!selected.length) throw Error('No scenario matches E2E_ONLY=' + process.env.E2E_ONLY)
 const { chromium } = await loadPlaywright()
 const server = await startServer()
 base = server.base
@@ -703,7 +847,7 @@ try {
   browser = await chromium.launch({
     channel: process.env.E2E_CHANNEL ?? 'chrome',
     headless: !process.env.E2E_HEADED,
-    timeout: 90000,
+    timeout: 180000,
   })
   console.log('Farmwise e2e against ' + base + ' (' + selected.length + ' scenarios)')
   // Scenarios have isolated storage, so a few can share the browser side by side.
@@ -715,7 +859,7 @@ try {
   await Promise.all(Array.from({ length: workers }, worker))
 } finally {
   await browser?.close().catch(() => {})
-  server.stop()
+  await server.stop()
 }
 console.log(
   (failed ? failed + ' failed, ' : '') +

@@ -6,7 +6,7 @@
 }
 :root {
   font:
-    15px DM,
+    var(--fs-base) DM,
     Arial,
     sans-serif;
   color: var(--text);
@@ -52,12 +52,34 @@
   --toast-bg: #123d29;
   --toast-ink: #fff;
   --backdrop: rgba(8, 28, 19, 0.46);
+  /* Calendar marks, and the brand colour on white photo buttons (same in both themes). */
+  --mark-open: #c98516;
+  --mark-done: #4fa57d;
+  --on-white-brand: #136742;
+  /* Darkens photos in dark mode (none in light mode). */
+  --photo-dim: transparent;
   /* Legacy names */
   --green: var(--brand);
   --line: var(--border);
   --light: var(--brand-soft);
   --radius: 20px;
   --gap: 24px;
+  /* Type scale. Nothing smaller than --fs-xs. */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-base: 15px;
+  --fs-lg: 17px;
+  --fs-h3: 19px;
+  --fs-h2: 22px;
+  /* Spacing scale */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --tap: 44px;
   -webkit-font-smoothing: antialiased;
 }
 :root[data-theme='dark'] {
@@ -100,6 +122,9 @@
   --toast-bg: #d6eadc;
   --toast-ink: #0f2a1c;
   --backdrop: rgba(0, 0, 0, 0.6);
+  --mark-open: #e5a63a;
+  --mark-done: #7dc4a3;
+  --photo-dim: rgba(0, 0, 0, 0.22);
 }
 /* Browser default placeholder grey is too faint on dark inputs (3.9:1). */
 ::placeholder {
@@ -146,6 +171,30 @@ a:focus-visible,
   outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
+/* Headings and main take focus after page changes; only show it to keyboard users. */
+h1:focus,
+main:focus {
+  outline: none;
+}
+h1:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+.skip {
+  position: absolute;
+  left: 12px;
+  top: -80px;
+  z-index: 10;
+  padding: 12px 18px;
+  border-radius: 10px;
+  background: var(--brand);
+  color: var(--brand-ink);
+  font-size: var(--fs-md);
+}
+.skip:focus {
+  top: 12px;
+}
 svg {
   flex-shrink: 0;
   stroke-width: 1.85;
@@ -187,7 +236,15 @@ a,
   text-decoration: none;
   text-align: left;
   font-weight: 650;
-  font-size: 14px;
+  font-size: var(--fs-md);
+}
+/* Text buttons are still comfortable to tap; inside running text they keep the line height. */
+button.link {
+  min-height: var(--tap);
+}
+p button.link,
+small button.link {
+  min-height: 0;
 }
 a:hover,
 .link:hover,
@@ -204,7 +261,7 @@ small,
   color: var(--muted);
 }
 small {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 450;
   display: block;
 }
@@ -315,7 +372,7 @@ nav button[aria-current]:after {
   background: var(--brand);
   color: var(--brand-ink);
   border: 2px solid var(--surface);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 750;
   line-height: 15px;
   text-align: center;
@@ -449,6 +506,7 @@ nav button[aria-current]:after {
   background:
     linear-gradient(90deg, rgba(0, 37, 26, 0.45), rgba(0, 40, 26, 0.14) 53%, transparent 75%),
     url(/hills.webp) center/cover;
+  box-shadow: inset 0 0 0 100vmax var(--photo-dim);
   color: white;
   border-radius: var(--radius);
   padding: 29px 32px;
@@ -655,8 +713,8 @@ nav button[aria-current]:after {
   gap: 2px;
 }
 .switch button {
-  height: 30px;
-  width: 35px;
+  height: 38px;
+  width: 42px;
   border-radius: 7px;
   color: var(--muted);
 }
@@ -669,8 +727,13 @@ nav button[aria-current]:after {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--gap);
 }
+/* A column, not a block: a <button> centres its content vertically, so a card stretched to
+   the height of a taller neighbour would push its photo down. */
 .field {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: stretch;
   text-align: left;
   overflow: hidden;
   font-weight: 500;
@@ -680,6 +743,7 @@ nav button[aria-current]:after {
   border-color: var(--control-hover);
 }
 .photo {
+  box-shadow: inset 0 0 0 100vmax var(--photo-dim);
   height: clamp(145px, 11.9vw, 174px);
   background-size: cover;
   background-position: center;
@@ -722,7 +786,7 @@ nav button[aria-current]:after {
 }
 .field:hover .jump {
   background: white;
-  color: #136742;
+  color: var(--on-white-brand);
 }
 .fieldbody {
   padding: 19px 21px 20px;
@@ -834,10 +898,10 @@ footer .link {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #e5a63a;
+  background: var(--mark-open);
 }
 .month .complete {
-  background: #7dc4a3;
+  background: var(--mark-done);
 }
 .empty {
   text-align: center;
@@ -1436,6 +1500,13 @@ button.groupHead:hover {
   :root {
     --radius: 16px;
     --gap: 16px;
+    --fs-base: 16px;
+  }
+  /* Blur is slow on low-cost phones; the backdrop is dark enough without it. */
+  dialog::backdrop,
+  .jump,
+  .heroLinks button {
+    backdrop-filter: none;
   }
   .wrap {
     width: calc(100% - 32px);
@@ -1454,7 +1525,7 @@ button.groupHead:hover {
     padding: 6px 0 max(7px, env(safe-area-inset-bottom));
   }
   nav button {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     flex-direction: column;
     padding: 5px 0;
     width: 20%;
@@ -1531,6 +1602,10 @@ button.groupHead:hover {
     height: auto;
     padding: 19px 18px 6px;
   }
+  /* Stacked on phones: the task card need not match the weather card's height. */
+  .overview > .today {
+    min-height: 0;
+  }
   .today .task {
     min-height: 65px;
   }
@@ -1600,7 +1675,7 @@ button.groupHead:hover {
   }
   .rows .harvest,
   .rows small {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .stats {
     display: grid;
@@ -1625,9 +1700,11 @@ button.groupHead:hover {
   .two {
     gap: 9px;
   }
-  label,
+  label {
+    font-size: var(--fs-md);
+  }
   .days > div {
-    font-size: 12px;
+    font-size: var(--fs-xs);
   }
   .secondary {
     font-size: 13px;
@@ -1692,13 +1769,18 @@ button.groupHead:hover {
     width: 46px;
   }
   .metrics {
-    font-size: 11px;
+    font-size: var(--fs-xs);
+    flex-wrap: wrap;
+    row-gap: 4px;
   }
   .metrics svg {
     width: 15px;
   }
+  /* Keep "10 km/h" on one line; if space runs out a whole item wraps instead. */
   .metrics span {
     padding: 0 5px;
+    gap: 4px;
+    white-space: nowrap;
   }
   .heroLinks {
     gap: 9px;
@@ -1725,6 +1807,439 @@ button.groupHead:hover {
     padding: 16px 13px 6px;
   }
   .days > div {
-    font-size: 11px;
+    font-size: var(--fs-xs);
+  }
+}
+/* ---------- Overview: demo banner, backup reminder, at-a-glance strip, first steps ---------- */
+.demoBanner,
+.backupReminder {
+  align-items: center;
+  margin-bottom: var(--gap);
+}
+main > .notice.demoBanner,
+main > .notice.backupReminder {
+  margin: 0 0 var(--gap);
+}
+.demoBanner > svg,
+.backupReminder > svg {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.backupReminder .secondary {
+  flex-shrink: 0;
+  margin: 0;
+}
+/* The sample-farm note is one or two lines with a text action, so the weather stays in view. */
+.demoBanner {
+  gap: var(--sp-2);
+  padding: 6px 6px 6px 14px;
+}
+.demoBanner > svg {
+  margin-top: 0;
+  align-self: center;
+}
+.demoBanner p {
+  line-height: 1.45;
+}
+.demoBanner .link {
+  margin: 0;
+  font-size: var(--fs-md);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.demoBanner .icon {
+  width: var(--tap);
+  height: var(--tap);
+  margin: 0;
+}
+/* Overview: upcoming tasks next to the harvest outlook. */
+.overview + .glance,
+.checklist + .glance {
+  margin-top: var(--gap);
+}
+.glance + .lower {
+  margin-top: 0;
+}
+.lower {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  align-items: start;
+  gap: var(--gap);
+  margin-top: var(--gap);
+}
+.lower:empty {
+  display: none;
+}
+.lower > .upcoming {
+  margin-top: 0;
+}
+.lower .upcoming ul {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+}
+.outlook .what {
+  flex: 1;
+}
+.outlook .track {
+  display: block;
+  margin: 6px 0 0;
+  height: 4px;
+}
+.outlook .track span {
+  display: block;
+  height: 100%;
+  background: var(--track-fill);
+  border-radius: 4px;
+}
+/* Two inputs side by side: when one label wraps, keep both inputs level. Each label spans three
+   shared rows (label text, control, optional hint) of the pair. */
+@supports (grid-template-rows: subgrid) {
+  .two:has(> label) {
+    grid-template-rows: auto auto auto;
+    row-gap: 0;
+  }
+  .two:has(> label) > * {
+    grid-row: span 3;
+  }
+  .two:has(> label) > label {
+    display: grid;
+    grid-template-rows: subgrid;
+    align-items: end;
+  }
+}
+.glance {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--sp-3);
+  margin-bottom: var(--gap);
+}
+.glance > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.glance span {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.glance b {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.glance b.negative {
+  color: var(--danger);
+}
+/* Wrap rather than cut "₦60,000 sales · ₦177,000 costs" or a long field name on phones. */
+.glance small {
+  overflow-wrap: anywhere;
+}
+.checklist {
+  padding: 23px 25px;
+}
+.overview + .checklist {
+  margin-top: var(--gap);
+}
+.checklist ol {
+  list-style: none;
+  margin: var(--sp-4) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--sp-4);
+}
+.checklist li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+}
+.checklist li > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.checklist li button {
+  margin-top: var(--sp-2);
+}
+.checklist .step {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: var(--fs-md);
+  font-weight: 700;
+}
+.checklist li.done .step {
+  background: var(--brand);
+  color: var(--brand-ink);
+}
+.checklist li.done strong {
+  color: var(--muted);
+}
+.checklist li strong {
+  line-height: 28px;
+}
+.sampleNote {
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--fs-md);
+}
+
+/* ---------- Field panel ---------- */
+dialog:has(.fieldPanel) {
+  width: min(720px, 94%);
+}
+.fieldMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-bottom: var(--sp-4);
+  color: var(--muted);
+  font-size: var(--fs-md);
+}
+.fieldMeta .stage {
+  display: inline-flex;
+}
+.fieldActions {
+  gap: var(--sp-2);
+}
+.fieldActions.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.fieldActions button {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+.fieldTasks {
+  margin: var(--sp-4) 0 var(--sp-2);
+}
+.fieldTasks h3 {
+  margin-bottom: var(--sp-1);
+}
+.fieldFoot {
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+
+/* ---------- Farm menu ---------- */
+.farmMenu .menuHead {
+  margin: var(--sp-4) 0 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.farmMenu .menuHead:first-child {
+  margin-top: 0;
+}
+.farmMenu .menuNote {
+  margin: var(--sp-1) 0 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.lastBackup {
+  margin-top: -2px;
+}
+
+/* ---------- Motion ---------- */
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open] {
+    animation: fw-rise 0.2s ease-out;
+  }
+  dialog[open]::backdrop {
+    animation: fw-fade 0.2s ease-out;
+  }
+  .toast {
+    animation: fw-rise 0.2s ease-out;
+  }
+}
+@keyframes fw-rise {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}
+@keyframes fw-fade {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------- Phones: bottom sheets, wrapping notices ---------- */
+@media (max-width: 760px) {
+  .glance {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+  .glance > div {
+    padding: 12px 14px;
+  }
+  .glance b {
+    font-size: 19px;
+  }
+  .checklist {
+    padding: 19px 18px;
+  }
+  .fieldActions.grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fieldActions.grid .primary {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 600px) {
+  /* Dialogs open from the bottom edge, within reach of the thumb. */
+  dialog,
+  dialog:has(.fieldPanel) {
+    width: 100%;
+    max-width: 100%;
+    margin: auto 0 0;
+    border-radius: 22px 22px 0 0;
+    max-height: 92dvh;
+  }
+  .inside {
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+  .backupReminder {
+    flex-wrap: wrap;
+  }
+  .backupReminder p {
+    flex: 1 1 calc(100% - 40px);
+  }
+  .backupReminder .secondary {
+    width: 100%;
+  }
+  .demoBanner .more {
+    display: none;
+  }
+  main > .notice.demoBanner {
+    margin-bottom: var(--sp-3);
+  }
+}
+
+/* ---------- Print: records and field summaries on paper ---------- */
+@media print {
+  :root,
+  :root[data-theme='dark'] {
+    color-scheme: light;
+    --bg: #fff;
+    --surface: #fff;
+    --surface-2: #f2f4f1;
+    --text: #111;
+    --muted: #444;
+    --border: #bbb;
+    --brand: #136742;
+    --brand-ink: #fff;
+    --brand-soft: #e6f3e9;
+    --danger: #a3271d;
+    --warn: #7a4f08;
+    --shadow: none;
+    --tip-bg: #fff;
+    --tip-ink: #111;
+    --alert-bg: #fff;
+    --alert-ink: #111;
+    --photo-dim: transparent;
+  }
+  body {
+    background: #fff;
+  }
+  header,
+  nav,
+  footer,
+  .skip,
+  .actions,
+  .toasts,
+  .switch,
+  .tools,
+  .demoBanner,
+  .backupReminder,
+  .notice,
+  .fw-toolbar,
+  .fw-filters,
+  .fw-filter-btn,
+  .fw-more,
+  .fw-charts,
+  .fw-snooze,
+  dialog::backdrop {
+    display: none !important;
+  }
+  .wrap {
+    width: 100%;
+    max-width: none;
+  }
+  .heading {
+    padding: 0 0 12px;
+  }
+  /* Records prints its own heading (farm, filters, date); skip the page title above it. */
+  main:has(.fw-print-head) > .heading {
+    display: none;
+  }
+  .card,
+  .glance > div {
+    box-shadow: none;
+    break-inside: avoid;
+  }
+  .hero,
+  .photo {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .fw-records tr,
+  .fw-rec,
+  .task {
+    break-inside: avoid;
+  }
+  a {
+    color: inherit;
+  }
+  /* With a dialog open (for example a field), print only the dialog. */
+  body:has(dialog[open]) main {
+    display: none;
+  }
+  dialog[open] {
+    position: static;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    overflow: visible;
+    margin: 0;
+    box-shadow: none;
+    animation: none;
+  }
+  .modalHead button,
+  .fieldActions,
+  .fieldFoot,
+  dialog .link,
+  dialog .formError,
+  .task button:last-child {
+    display: none !important;
   }
 }

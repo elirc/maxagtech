@@ -1,4 +1,5 @@
 {
+  "id": "/",
   "name": "Farmwise Nigeria",
   "short_name": "Farmwise",
   "description": "Plan crop tasks, keep field costs, sales and harvest records, and check local weather for farms in Nigeria. Works offline; records stay on your device.",
@@ -7,7 +8,7 @@
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "theme_color": "#136441",
+  "theme_color": "#136742",
   "background_color": "#f7f8f5",
   "categories": ["productivity", "utilities", "business"],
   "icons": [
@@ -27,6 +28,13 @@
       "short_name": "Task",
       "description": "Schedule a field task",
       "url": "/?action=task",
+      "icons": [{ "src": "/leaf-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "My fields",
+      "short_name": "Fields",
+      "description": "See your fields and their growth stages",
+      "url": "/?page=fields",
       "icons": [{ "src": "/leaf-192.png", "sizes": "192x192" }]
     },
     {

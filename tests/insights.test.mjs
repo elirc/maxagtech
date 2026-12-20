@@ -16,6 +16,7 @@ import {
   schedule,
   totalProduct,
   todayNG,
+  cropNames,
 } from '../src/model.ts'
 
 const today = '2026-12-17'
@@ -97,8 +98,24 @@ test('totals sums by category, balance = sales - expense, no float noise', () =>
     e('5', 'Harvest', 0, 79.5),
     e('6', 'Observation', 999, 999),
   ])
-  assert.deepEqual(r, { expense: 0.3, sales: 1000, balance: 999.7, kg: 200, count: 6 })
-  assert.deepEqual(totals([]), { expense: 0, sales: 0, balance: 0, kg: 0, count: 0 })
+  assert.deepEqual(r, {
+    expense: 0.3,
+    sales: 1000,
+    balance: 999.7,
+    kg: 200,
+    count: 6,
+    soldKg: 0,
+    pricePerKg: null,
+  })
+  assert.deepEqual(totals([]), {
+    expense: 0,
+    sales: 0,
+    balance: 0,
+    kg: 0,
+    count: 0,
+    soldKg: 0,
+    pricePerKg: null,
+  })
   assert.equal(totals([e('x', 'Expense', 500)]).balance, -500)
 })
 
@@ -134,9 +151,9 @@ test('entriesCsv: BOM, header, CRLF, field name + crop, sorted by date', () => {
   const csv = entriesCsv(farm, farm.entries)
   assert.ok(csv.startsWith('\uFEFF'))
   const lines = csv.slice(1).split('\r\n')
-  assert.equal(lines[0], 'Date,Field,Crop,Category,Amount (NGN),Weight (kg),Note')
-  assert.equal(lines[1], '2026-12-01,North Field,Maize,Harvest,0,42.5,')
-  assert.equal(lines[2], '2026-12-10,North Field,Maize,Sale,1500,0,plain')
+  assert.equal(lines[0], 'Date,Field,Crop,Category,Amount (NGN),Weight (kg),Note,Type')
+  assert.equal(lines[1], '2026-12-01,North Field,Maize,Harvest,0,42.5,,')
+  assert.equal(lines[2], '2026-12-10,North Field,Maize,Sale,1500,0,plain,')
   assert.equal(lines.at(-1), '')
   assert.equal(lines.length, 4)
   assert.ok(!/(^|[^\r])\n/.test(csv), 'no bare LF line endings')
@@ -145,10 +162,10 @@ test('entriesCsv: BOM, header, CRLF, field name + crop, sorted by date', () => {
 test('entriesCsv: RFC 4180 quoting of commas, quotes and newlines', () => {
   const note = 'Bought "NPK", 2 bags\nfrom Zaria'
   const csv = entriesCsv(base, [e('q', 'Expense', 100, 0, { note })])
-  assert.ok(csv.includes('"Bought ""NPK"", 2 bags\nfrom Zaria"\r\n'))
+  assert.ok(csv.includes('"Bought ""NPK"", 2 bags\nfrom Zaria",\r\n'))
   // quoted newline must not split the record when parsed back
   const record = csv.slice(1).split('\r\n')[1]
-  assert.ok(record.endsWith('"Bought ""NPK"", 2 bags\nfrom Zaria"'))
+  assert.ok(record.endsWith('"Bought ""NPK"", 2 bags\nfrom Zaria",'))
 })
 
 test('entriesCsv neutralises spreadsheet formula injection', () => {
@@ -224,7 +241,7 @@ test('growth stage uses the unrounded fraction of the season', () => {
 })
 
 test('schedule keeps reminders in order even for the shortest allowed season', () => {
-  for (const crop of ['Maize', 'Rice', 'Cassava', 'Tomato'])
+  for (const crop of cropNames)
     for (const days of [30, 31, 45, 90, 730]) {
       const dates = schedule({ ...base.fields[0], crop, days }).map((x) => x.date)
       assert.deepEqual([...dates].sort(), dates, crop + ' ' + days)
@@ -256,4 +273,108 @@ test('farmSchema explains why a backup is rejected', () => {
   assert.match(orphan.error.issues.map((i) => i.message).join(' '), /belong to a field/)
   const range = farmSchema.safeParse({ ...base, tasks: [{ ...base.tasks[0], date: '1800-01-01' }] })
   assert.match(range.error.issues.map((i) => i.message).join(' '), /between 1900 and 2200/)
+})
+
+// ---- Wave 2: money per hectare, expense types, harvest outlook, backups ----
+import { expenseBreakdown, nextHarvests, backupDue, fertilizers } from '../src/model.ts'
+
+test('totals: sold weight and average price use only sales with a weight', () => {
+  const r = totals([
+    e('1', 'Sale', 30000, 200),
+    e('2', 'Sale', 10000, 0), // no weight recorded
+    e('3', 'Sale', 0.1 + 0.2, 0.1),
+    e('4', 'Harvest', 0, 500),
+  ])
+  assert.equal(r.sales, 40000.3)
+  assert.equal(r.soldKg, 200.1)
+  assert.equal(r.pricePerKg, Math.round((30000.3 / 200.1) * 100) / 100)
+  assert.equal(r.kg, 500)
+  assert.equal(totals([e('5', 'Sale', 100)]).pricePerKg, null)
+})
+
+test('fieldSummary: cost and balance per hectare and break-even cost per kg', () => {
+  const f = base.fields[0] // 2.5 ha
+  const farm = {
+    ...base,
+    entries: [e('x1', 'Expense', 100000), e('x2', 'Sale', 150000), e('x3', 'Harvest', 0, 800)],
+  }
+  const s = fieldSummary(farm, f)
+  assert.equal(s.costPerHa, 40000)
+  assert.equal(s.balancePerHa, 20000)
+  assert.equal(s.costPerKg, 125)
+  assert.equal(s.yieldPerHa, 320)
+  const none = fieldSummary({ ...base, entries: [e('x4', 'Expense', 1000)] }, f)
+  assert.equal(none.costPerKg, null)
+  assert.equal(none.balancePerHa, -400)
+  const noArea = fieldSummary(farm, { ...f, area: 0 })
+  assert.deepEqual([noArea.costPerHa, noArea.balancePerHa], [0, 0])
+})
+
+test('expenseBreakdown groups expenses by type, largest first, untyped as Other', () => {
+  const r = expenseBreakdown([
+    e('a', 'Expense', 500, 0, { sub: 'Seed' }),
+    e('b', 'Expense', 0.1, 0, { sub: 'Labour' }),
+    e('c', 'Expense', 0.2, 0, { sub: 'Labour' }),
+    e('d', 'Expense', 700),
+    e('f', 'Expense', 300, 0, { sub: 'Other' }),
+    e('g', 'Sale', 9999, 0, { sub: 'Seed' }),
+  ])
+  assert.deepEqual(r, [
+    { sub: 'Other', amount: 1000 },
+    { sub: 'Seed', amount: 500 },
+    { sub: 'Labour', amount: 0.3 },
+  ])
+  assert.deepEqual(expenseBreakdown([]), [])
+})
+
+test('entriesCsv writes the expense type in the trailing Type column only for expenses', () => {
+  const csv = entriesCsv(base, [
+    e('t1', 'Expense', 100, 0, { sub: 'Machine hire', date: '2026-12-01' }),
+    e('t2', 'Sale', 50, 0, { sub: 'Seed', date: '2026-12-02' }),
+  ])
+  const lines = csv.slice(1).split('\r\n')
+  assert.equal(lines[1], '2026-12-01,North Field,Maize,Expense,100,0,,Machine hire')
+  assert.equal(lines[2], '2026-12-02,North Field,Maize,Sale,50,0,,')
+})
+
+test('nextHarvests lists open, planted fields by estimated harvest date', () => {
+  const f = base.fields
+  const farm = {
+    ...base,
+    fields: [
+      { ...f[0], id: 'late', name: 'Late', start: add(today, -10), days: 100 },
+      { ...f[0], id: 'past', name: 'Past', start: add(today, -120), days: 100 },
+      { ...f[0], id: 'planned', name: 'Planned', start: add(today, 5) },
+      { ...f[0], id: 'closed', name: 'Closed', start: add(today, -50), closed: true },
+      { ...f[0], id: 'soon', name: 'Soon', start: add(today, -95), days: 100 },
+    ],
+  }
+  const r = nextHarvests(farm, today)
+  assert.deepEqual(r.map((x) => x.field.id), ['past', 'soon', 'late'])
+  assert.deepEqual(r.map((x) => x.days), [-20, 5, 90])
+  assert.equal(r[1].date, add(today, 5))
+  assert.equal(nextHarvests({ ...base, fields: [] }, today).length, 0)
+})
+
+test('backupDue: never for demo or empty farms, then after 14 days or with no backup', () => {
+  const real = { ...base, demo: false }
+  assert.equal(backupDue(undefined, base, today), false)
+  assert.equal(backupDue(undefined, { ...real, fields: [], tasks: [], entries: [] }, today), false)
+  assert.equal(backupDue(undefined, real, today), true)
+  assert.equal(backupDue('garbage', real, today), true)
+  assert.equal(backupDue(add(today, -13), real, today), false)
+  assert.equal(backupDue(add(today, -14), real, today), true)
+  assert.equal(backupDue(add(today, -14) + 'T10:00:00Z', real, today), true)
+  assert.equal(backupDue(add(today, -3), real, today, 3), true)
+})
+
+test('fertilizer reference lists bag grades without rates', () => {
+  const by = Object.fromEntries(fertilizers.map((x) => [x.name, x]))
+  assert.deepEqual([by.Urea.n, by.Urea.p, by.Urea.k], [46, 0, 0])
+  assert.deepEqual([by.DAP.n, by.DAP.p], [18, 46])
+  assert.equal(fertilizers.length, 8)
+  for (const x of fertilizers) {
+    assert.ok(x.n + x.p + x.k > 0 && x.n + x.p + x.k <= 100, x.name)
+    assert.deepEqual(Object.keys(x).sort(), ['k', 'n', 'name', 'p'])
+  }
 })

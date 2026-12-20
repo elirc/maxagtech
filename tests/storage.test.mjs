@@ -166,20 +166,24 @@ test('onExternalChange forwards valid farms for our key only and unsubscribes', 
 })
 
 test('prefs default, round-trip and ignore invalid values', () => {
-  assert.deepEqual(loadPrefs(), { theme: 'system', view: 'grid' })
-  savePrefs({ theme: 'dark', view: 'list' })
-  assert.deepEqual(loadPrefs(), { theme: 'dark', view: 'list' })
-  assert.deepEqual(JSON.parse(store.getItem('farmwise-prefs')), { theme: 'dark', view: 'list' })
+  assert.deepEqual(loadPrefs(), { theme: 'system', view: 'grid', backups: {} })
+  savePrefs({ theme: 'dark', view: 'list', backups: {} })
+  assert.deepEqual(loadPrefs(), { theme: 'dark', view: 'list', backups: {} })
+  assert.deepEqual(JSON.parse(store.getItem('farmwise-prefs')), {
+    theme: 'dark',
+    view: 'list',
+    backups: {},
+  })
   store.setItem('farmwise-prefs', '{oops')
-  assert.deepEqual(loadPrefs(), { theme: 'system', view: 'grid' })
+  assert.deepEqual(loadPrefs(), { theme: 'system', view: 'grid', backups: {} })
   store.setItem('farmwise-prefs', JSON.stringify({ theme: 'neon', view: 'list' }))
-  assert.deepEqual(loadPrefs(), { theme: 'system', view: 'list' })
+  assert.deepEqual(loadPrefs(), { theme: 'system', view: 'list', backups: {} })
   store.setItem('farmwise-prefs', '42')
-  assert.deepEqual(loadPrefs(), { theme: 'system', view: 'grid' })
+  assert.deepEqual(loadPrefs(), { theme: 'system', view: 'grid', backups: {} })
   store.failGet = true
-  assert.deepEqual(loadPrefs(), { theme: 'system', view: 'grid' })
+  assert.deepEqual(loadPrefs(), { theme: 'system', view: 'grid', backups: {} })
   store.failSet = true
-  assert.doesNotThrow(() => savePrefs({ theme: 'light', view: 'grid' }))
+  assert.doesNotThrow(() => savePrefs({ theme: 'light', view: 'grid', backups: {} }))
 })
 
 test('pruneWeatherCache keeps listed forecasts and all non-weather keys', () => {
@@ -206,7 +210,7 @@ test('pruneWeatherCache keeps listed forecasts and all non-weather keys', () => 
 })
 
 test('unreadable data that cannot be copied is handed back instead of being lost', () => {
-  const raw = JSON.stringify([farmA, { ...farmB, fields: [{ ...farmB.fields[0], crop: 'Yam' }] }])
+  const raw = JSON.stringify([farmA, { ...farmB, fields: [{ ...farmB.fields[0], crop: 'Banana' }] }])
   store.setItem(FARMS_KEY, raw)
   store.failSet = true
   const r = loadFarms()
@@ -248,4 +252,58 @@ test('forecasts cached from a same-origin weather proxy are pruned too', () => {
   store.setItem('farmwise-prefs', '{}')
   pruneWeatherCache(['/api/forecast?latitude=3&longitude=4'])
   assert.deepEqual([...store.map.keys()], ['/api/forecast?latitude=3&longitude=4', 'farmwise-prefs'])
+})
+
+test('saveFarms makes room by dropping cached forecasts', () => {
+  const weather = 'https://api.open-meteo.com/v1/forecast?latitude=1'
+  store.setItem(weather, '{}')
+  const set = store.setItem.bind(store)
+  store.setItem = (k, v) => {
+    if (store.map.has(weather)) throw new Error('QuotaExceededError')
+    set(k, v)
+  }
+  assert.equal(saveFarms([farmA]), true)
+  assert.equal(store.getItem(weather), null)
+  assert.deepEqual(JSON.parse(store.getItem(FARMS_KEY)), [farmA])
+})
+
+test('data from another tab that this version cannot read is kept and reported', () => {
+  const seen = []
+  let unreadable = 0
+  onExternalChange(
+    (farms) => seen.push(farms),
+    () => unreadable++,
+  )
+  const newer = JSON.stringify([farmA, { ...farmB, fields: [{ ...farmB.fields[0], crop: 'Banana' }] }])
+  emit('storage', { key: FARMS_KEY, newValue: newer })
+  assert.equal(unreadable, 1)
+  assert.deepEqual(seen, [])
+  assert.equal(readCorruptCopy(corruptCopies()[0].key), newer)
+  emit('storage', { key: FARMS_KEY, newValue: JSON.stringify([farmB]) })
+  assert.deepEqual(seen, [[farmB]])
+  assert.equal(unreadable, 1)
+})
+
+test('backup dates in prefs are validated and round-trip', () => {
+  savePrefs({ theme: 'light', view: 'grid', backups: { 'farm-a': '2026-12-01' } })
+  assert.deepEqual(loadPrefs().backups, { 'farm-a': '2026-12-01' })
+  store.setItem(
+    'farmwise-prefs',
+    JSON.stringify({ theme: 'dark', backups: { a: '2026-11-30T10:00:00Z', b: 5, c: 'soon' } }),
+  )
+  assert.deepEqual(loadPrefs(), { theme: 'dark', view: 'grid', backups: { a: '2026-11-30' } })
+  store.setItem('farmwise-prefs', JSON.stringify({ backups: ['2026-01-01'] }))
+  assert.deepEqual(loadPrefs().backups, {})
+  // Older saved prefs without backups still load
+  store.setItem('farmwise-prefs', JSON.stringify({ theme: 'dark', view: 'list' }))
+  assert.deepEqual(loadPrefs(), { theme: 'dark', view: 'list', backups: {} })
+})
+
+test('saved farms from before the new crops and fields load unchanged', () => {
+  // Shape written by the previous version: no expense types, no entries on the demo.
+  const old = { ...farmB, entries: [{ id: 'old-e', field: farmB.fields[0].id, category: 'Expense', date: '2026-01-02', note: 'Seed', amount: 100, kg: 0 }] }
+  store.setItem(FARMS_KEY, JSON.stringify([old]))
+  const r = loadFarms()
+  assert.deepEqual(r.farms, [old])
+  assert.equal(r.recovered, 0)
 })

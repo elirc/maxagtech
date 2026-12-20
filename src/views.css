@@ -1,5 +1,6 @@
-/* Views (calendar, tasks, records, forecast, guides). Colours come from the theme variables
-   defined in style.css; the fallbacks keep the light look if a variable is missing. */
+/* Views (field cards, tasks, calendar, records, guidance, guides). Colours come from the theme
+   variables defined in style.css; the fallbacks keep the light look if a variable is missing.
+   style.css is bundled after this file, so overrides of its rules need higher specificity. */
 
 .fw-sr {
   position: absolute;
@@ -24,8 +25,17 @@ button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 
-/* ---------- Field card: overdue badge ---------- */
+/* ---------- Field card ---------- */
 .photo .fw-late {
   position: absolute;
   top: 15px;
@@ -42,16 +52,74 @@ button:disabled {
   background: var(--danger-solid);
   box-shadow: 0 1px 4px #0005;
 }
+.field .fw-soon,
+.field .fw-next {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+.field .fw-soon {
+  justify-content: flex-start;
+  width: fit-content;
+  padding: 3px 9px;
+  border-radius: 20px;
+  font-weight: 650;
+  color: var(--warn, #8a5a0c);
+  background: var(--gold-bg, #fff3d9);
+}
+.field .fw-soon-late {
+  color: var(--danger, #ab352b);
+  background: var(--danger-soft, #fdf0ec);
+}
+.field .fw-next {
+  padding-top: 10px;
+  border-top: 1px solid var(--border, #e1e6df);
+  color: var(--muted, #65716a);
+}
+.fw-next-what {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.fw-next-what > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.field .fw-next b {
+  flex-shrink: 0;
+  font-weight: 650;
+  color: var(--text, #192921);
+}
+/* List layout: style.css shrinks these to 11px, too small outdoors. */
+.fields.rows .field small,
+.fields.rows .field .harvest,
+.fields.rows .field .fw-next {
+  font-size: 12.5px;
+}
+.fields.rows .field .fw-next {
+  margin-top: 8px;
+  padding-top: 8px;
+}
 
 /* ---------- Task rows ---------- */
 .tasks .task {
   position: relative;
+  flex-wrap: wrap;
+}
+/* The title area takes the free space; the reschedule menu wraps onto its own line below. */
+.tasks .task > button:first-child {
+  flex: 1 1 0;
 }
 /* Overdue rows carry a tag, the field and the date: wrap instead of cutting off the date. */
 .tasks .task.fw-due {
   padding-block: 8px;
 }
-.tasks .task.fw-due small {
+.tasks .task.fw-due > button:first-child small {
   white-space: normal;
 }
 .tasks .fw-nowrap {
@@ -72,45 +140,63 @@ button:disabled {
 .tasks .task.fw-due .tile {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--danger, #b3261e) 55%, transparent);
 }
-/* Reschedule control. The higher specificity beats style.css's positional
-   `.task button:first-child` / `:last-child` rules. */
-.tasks .task .fw-snooze {
-  position: relative;
-  flex-shrink: 0;
-  display: flex;
-}
-.tasks .task .fw-snooze .fw-snooze-btn {
+/* Tick box. Styled by class because it is not always the last child (the menu can follow it). */
+.tasks .task .fw-check {
   width: 44px;
   height: 44px;
-  min-width: 44px;
-  margin: 0;
-  flex: none;
-  justify-content: center;
+  flex-shrink: 0;
+  margin: 0 -8px 0 0;
+}
+.tasks .task .fw-check span {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
+  border: 1.6px solid var(--check, #9aa8a0);
+}
+.tasks .task .fw-check:hover span {
+  border-color: var(--brand, #136742);
+}
+.tasks .task.done .fw-check span {
+  background: var(--brand, #136742);
+  border-color: var(--brand, #136742);
+  color: var(--brand-ink, #fff);
+}
+/* Reschedule control: icon with a visible "Move" label so it is discoverable on phones. */
+.tasks .task .fw-snooze-btn {
+  flex: none;
+  flex-direction: column;
+  gap: 1px;
+  width: 46px;
+  min-width: 46px;
+  height: 46px;
+  margin: 0 2px 0 4px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
   color: var(--muted, #65716a);
 }
-.tasks .task .fw-snooze .fw-snooze-btn:hover,
-.tasks .task .fw-snooze .fw-snooze-btn[aria-expanded='true'] {
+.tasks .task .fw-snooze-btn:hover,
+.tasks .task .fw-snooze-btn[aria-expanded='true'] {
   color: var(--brand, #136742);
   background: var(--brand-soft, #e6f3e9);
 }
+/* Shown below the row, so it never covers the task title. */
 .tasks .task .fw-snooze-menu {
-  position: absolute;
-  right: 100%;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 4;
+  flex: 1 0 100%;
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+  margin: 0 0 10px;
   padding: 6px;
-  margin-right: 4px;
   border-radius: 14px;
-  background: var(--surface, #fff);
+  background: var(--surface-2, #f4f7f2);
   border: 1px solid var(--border, #e1e6df);
-  box-shadow: 0 8px 24px var(--shadow, #12452d26);
 }
 .tasks .task .fw-snooze-menu .fw-snz {
-  flex: none;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 0;
   width: auto;
@@ -131,6 +217,11 @@ button:disabled {
 .tasks .task .fw-snooze-menu .fw-snz:hover {
   background: var(--brand, #136742);
   color: var(--brand-ink, #fff);
+}
+.tasks .task .fw-snooze-menu .fw-pick {
+  color: var(--text, #192921);
+  background: var(--surface, #fff);
+  border: 1px solid var(--control, #dbe1db);
 }
 .tasks .task .fw-snooze-menu .fw-snz small {
   margin: 0;
@@ -154,6 +245,14 @@ button:disabled {
   outline: 3px solid var(--brand, #136742);
   outline-offset: 1px;
   z-index: 1;
+}
+/* Days from the next/previous month are clickable, so they keep readable contrast. */
+.month.fw-grid button.faded {
+  color: var(--muted, #65716a);
+  font-weight: 450;
+}
+.month.fw-grid button.faded.active {
+  color: var(--brand-ink, #fff);
 }
 .fw-grid .now:not(.active) {
   box-shadow: inset 0 0 0 1.5px var(--brand, #136742);
@@ -205,7 +304,8 @@ button:disabled {
   font-size: 13px;
   color: var(--muted, #65716a);
 }
-.fw-legend li {
+.fw-legend li,
+.fw-legend span {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -218,10 +318,73 @@ button:disabled {
   font-size: 12.5px;
   margin-bottom: 6px;
 }
-@media (hover: none) {
+/* Keyboard tip: not on touch screens, and not on narrow screens (touch emulation and some
+   phones report a fine pointer). */
+@media (hover: none), (pointer: coarse), (max-width: 760px) {
   .fw-hint {
     display: none;
   }
+}
+/* Phone week strip: one row of days instead of six. */
+.fw-strip .month {
+  margin: 14px 0 18px;
+}
+.fw-callist {
+  scroll-margin-top: 12px;
+}
+.fw-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.fw-modes button,
+.fw-chips button {
+  min-height: 40px;
+  padding: 6px 12px;
+  gap: 7px;
+  border-radius: 20px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text, #192921);
+  background: var(--surface, #fff);
+  border: 1px solid var(--control, #dbe1db);
+}
+.fw-modes button:hover,
+.fw-chips button:hover {
+  border-color: var(--control-hover, #b9c9bc);
+}
+.fw-modes button[aria-pressed='true'],
+.fw-chips button[aria-pressed='true'] {
+  color: var(--brand-ink, #fff);
+  background: var(--brand, #136742);
+  border-color: var(--brand, #136742);
+}
+.fw-mode-n {
+  min-width: 20px;
+  padding: 0 5px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  color: var(--muted, #65716a);
+  background: var(--surface-2, #f4f7f2);
+}
+.fw-mode-late .fw-mode-n {
+  color: var(--danger, #ab352b);
+  background: var(--danger-soft, #fdf0ec);
+}
+.fw-modes button[aria-pressed='true'] .fw-mode-n {
+  color: var(--brand, #136742);
+  background: var(--brand-ink, #fff);
+}
+.fw-callist .fw-fieldfilter {
+  min-height: 44px;
+}
+.fw-range {
+  margin: 4px 0 0;
+  font-size: 13px;
 }
 .fw-listhead {
   display: flex;
@@ -257,7 +420,13 @@ button:disabled {
 .fw-rechead {
   flex-wrap: wrap;
 }
-.fw-csv {
+.fw-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.fw-csv,
+.fw-print {
   min-height: 44px;
 }
 .fw-filters {
@@ -265,6 +434,14 @@ button:disabled {
   grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-top: 18px;
+}
+/* On wide screens the selects sit in the same grid row as the search box. */
+.fw-filter-panel {
+  display: contents;
+}
+/* Qualified so that the generic .secondary button style (style.css) cannot show it. */
+.fw-filters .fw-filter-btn {
+  display: none;
 }
 .fw-filters input[type='date'] {
   grid-column: span 2;
@@ -280,8 +457,9 @@ button:disabled {
   color: var(--muted, #65716a);
   pointer-events: none;
 }
-.fw-filters .fw-search input {
+.fw-search input {
   padding-left: 36px;
+  min-height: 44px;
 }
 .fw-filters select,
 .fw-filters input {
@@ -312,6 +490,128 @@ button:disabled {
   color: var(--danger, #b3261e);
   border: 1px solid color-mix(in srgb, var(--danger, #b3261e) 40%, transparent);
 }
+/* Charts */
+.fw-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  margin: -8px 0 8px;
+}
+.fw-chart {
+  margin: 0;
+  padding: 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border, #e1e6df);
+  min-width: 0;
+}
+.fw-chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 12px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.fw-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted, #65716a);
+}
+.fw-key i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.fw-key i + i,
+.fw-key i:not(:first-child) {
+  margin-left: 6px;
+}
+.fw-bars {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  height: 130px;
+}
+.fw-bar-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fw-bar-pair {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--border, #e1e6df);
+}
+.fw-bar-pair span {
+  width: 42%;
+  max-width: 16px;
+  border-radius: 3px 3px 0 0;
+}
+.fw-bar-in {
+  background: var(--brand, #136742);
+}
+.fw-bar-out {
+  background: var(--danger, #ab352b);
+}
+.fw-bar-col small {
+  font-size: 11px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.fw-chart-note {
+  margin: 0;
+  font-size: 13px;
+}
+.fw-break {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.fw-break li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 10px;
+  font-size: 13.5px;
+}
+.fw-break-label {
+  overflow-wrap: anywhere;
+}
+.fw-break-val {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.fw-break-val small {
+  display: inline;
+  font-size: 12px;
+}
+.fw-break-bar {
+  grid-column: 1 / -1;
+  height: 6px;
+  border-radius: 6px;
+  background: var(--track, #e9eee9);
+  overflow: hidden;
+}
+.fw-break-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 6px;
+  background: var(--danger, #ab352b);
+}
+/* Record list */
 .fw-month-group + .fw-month-group {
   margin-top: 8px;
 }
@@ -337,6 +637,13 @@ button:disabled {
 }
 .fw-rec {
   min-height: 64px;
+}
+.fw-rec .fw-recnote {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 2px;
 }
 .fw-cat {
   display: grid;
@@ -379,6 +686,14 @@ button:disabled {
 .fw-out span:first-child {
   color: var(--danger, #b3261e);
 }
+.fw-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
+  margin-top: 16px;
+}
 div.empty {
   display: flex;
   flex-direction: column;
@@ -387,6 +702,7 @@ div.empty {
 }
 div.empty p {
   margin: 0;
+  max-width: 46ch;
 }
 .fw-byfield {
   margin-top: var(--gap, 24px);
@@ -433,7 +749,7 @@ div.empty p {
   margin: 3px 0 0 auto;
 }
 
-/* ---------- Weather ---------- */
+/* ---------- Weather (forecast panel lives in weather.tsx; these were shared) ---------- */
 .fw-wstatus {
   display: inline-flex !important;
   align-items: center;
@@ -483,19 +799,213 @@ div.empty p {
   margin: 4px 0 0;
 }
 
+/* ---------- Guidance (field panel) ---------- */
+.fw-guidelinks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 18px;
+  margin-top: 10px;
+  font-size: 14px;
+}
+.fw-guidelinks .link {
+  gap: 6px;
+}
+
 /* ---------- Guides ---------- */
-.fw-steps {
-  margin: 14px 0 22px;
-  padding-left: 22px;
+.fw-guides {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap, 24px);
+}
+.fw-guides > *,
+.fw-guide-body {
+  min-width: 0;
+}
+.fw-guidebar .fw-search input {
+  width: 100%;
+}
+.fw-guidebar {
+  display: grid;
+  gap: 12px;
+  max-width: 840px;
+}
+.fw-guide-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap, 24px);
+  min-width: 0;
+}
+/* Wide screens: search and topics in a sticky rail beside the articles. */
+@media (min-width: 1100px) {
+  .fw-guides {
+    grid-template-columns: 300px minmax(0, 1fr);
+    align-items: start;
+  }
+  .fw-guidebar {
+    position: sticky;
+    top: 16px;
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+  }
+  .fw-guidebar .fw-chips {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .fw-guidebar .fw-chips button {
+    justify-content: flex-start;
+    border-radius: 11px;
+  }
+  .fw-guide-main .prose {
+    max-width: none;
+  }
+}
+/* Print-only heading for Records (style.css hides the on-screen toolbar when printing). */
+.fw-print-head {
+  display: none;
+}
+@media print {
+  .fw-print-head {
+    display: block;
+    margin: 0 0 14px;
+    padding-bottom: 10px;
+    border-bottom: 2px solid #111;
+    color: #111;
+    font-size: 12pt;
+  }
+  .fw-print-head h2 {
+    margin: 2px 0 4px;
+    font-size: 20pt;
+  }
+  .fw-print-head p {
+    margin: 2px 0;
+  }
+  .fw-print-head .fw-print-farm {
+    font-weight: 700;
+  }
+}
+.fw-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fw-guide-note {
+  margin: 0;
+  font-size: 13.5px;
+}
+.fw-topic > h2 {
+  margin-bottom: 4px;
+}
+.fw-guide {
+  scroll-margin-top: 12px;
+}
+.fw-guide > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  min-height: 44px;
+  list-style: none;
+  border-radius: 8px;
+}
+.fw-guide > summary::-webkit-details-marker {
+  display: none;
+}
+.fw-guide > summary::after {
+  content: '';
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+  color: var(--muted, #65716a);
+  transition: transform 0.15s;
+}
+.fw-guide[open] > summary::after {
+  transform: rotate(225deg);
+}
+.fw-guide > summary h3 {
+  grid-column: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 17px;
+  letter-spacing: -0.3px;
+}
+.fw-guide > summary h3 .badge {
+  height: 22px;
+  font-size: 11.5px;
+  padding: 0 8px;
+}
+.fw-guide > summary small {
+  grid-column: 1;
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 450;
+}
+.fw-guide > summary:focus-visible {
+  outline: 3px solid var(--focus, #5f9f81);
+  outline-offset: 3px;
+}
+.fw-guide-body {
+  padding-top: 6px;
   font-size: 14px;
   line-height: 1.6;
 }
-.fw-steps li + li {
-  margin-top: 8px;
+.fw-guide-body h4 {
+  margin: 16px 0 2px;
+  font-size: 14.5px;
+  letter-spacing: -0.2px;
 }
-.fw-steps li::marker {
+.fw-guide-body p {
+  margin: 8px 0;
+}
+.fw-guide-body ul {
+  margin: 8px 0;
+  padding-left: 20px;
+}
+.fw-guide-body li + li {
+  margin-top: 5px;
+}
+.fw-guide-body li::marker {
   color: var(--brand, #136742);
-  font-weight: 700;
+}
+.fw-guide-body .fw-here {
+  font-weight: 600;
+}
+.fw-guide-photo {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 110px;
+  margin: 6px 0 12px;
+  padding: 14px 16px;
+  border-radius: 13px;
+  background-size: cover;
+  background-position: center;
+  color: #fff;
+}
+.fw-guide-photo b {
+  font-size: 20px;
+}
+.fw-guide-photo span {
+  font-size: 13px;
+}
+.fw-warn {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: 10px;
+  color: var(--alert-ink, #8f2f1b);
+  background: var(--alert-bg, #fee9df);
+}
+.fw-warn svg {
+  margin-top: 2px;
 }
 .fw-glossary {
   margin: 12px 0 0;
@@ -510,15 +1020,124 @@ div.empty p {
   margin: 2px 0 0;
   color: var(--text, #192921);
 }
+/* Planting calendar */
+.fw-season {
+  margin-top: 10px;
+}
+.fw-season-hint {
+  margin: 8px 0;
+  font-size: 13px;
+}
+.fw-scroll {
+  overflow-x: auto;
+  border-radius: 10px;
+}
+.fw-scroll:focus-visible {
+  outline: 3px solid var(--focus, #5f9f81);
+}
+.fw-cal {
+  width: 100%;
+  min-width: 290px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+}
+.fw-cal th,
+.fw-cal td {
+  height: 30px;
+  padding: 0;
+  text-align: center;
+  border-bottom: 1px solid var(--border, #e1e6df);
+}
+.fw-cal thead th {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted, #65716a);
+}
+.fw-cal th:first-child {
+  width: 84px;
+  padding-right: 6px;
+  text-align: left;
+  font-weight: 650;
+}
+.fw-cal td {
+  position: relative;
+}
+.fw-cal .fw-now {
+  background: var(--surface-2, #f4f7f2);
+}
+.fw-cal thead .fw-now {
+  color: var(--brand, #136742);
+  box-shadow: inset 0 -2px 0 var(--brand, #136742);
+}
+.fw-cal td i {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  height: 9px;
+  border-radius: 3px;
+}
+.fw-cal td .fw-sow {
+  top: 6px;
+}
+.fw-cal td .fw-cut {
+  bottom: 6px;
+}
+.fw-sow {
+  background: var(--brand, #136742);
+}
+.fw-cut {
+  background: var(--warn, #8a5a0c);
+}
+.fw-cal-key i {
+  width: 14px !important;
+  height: 8px !important;
+  border-radius: 3px !important;
+}
+.fw-cal-key {
+  margin: 10px 0 0;
+}
+.fw-cal-key .fw-nowkey {
+  background: var(--surface-2, #f4f7f2);
+  box-shadow: inset 0 -2px 0 var(--brand, #136742);
+  border-radius: 0 !important;
+}
+.fw-cal-none {
+  font-size: 12.5px;
+  color: var(--muted, #65716a);
+}
+.fw-cal-notes {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--muted, #65716a);
+}
 
 /* ---------- Small screens ---------- */
 @media (max-width: 760px) {
   .fw-filters {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .fw-filters .fw-filter-btn {
+    display: inline-flex;
+    padding: 8px 12px;
+  }
+  .fw-filter-btn .badge {
+    min-width: 20px;
+    height: 20px;
+    font-size: 12px;
+  }
+  .fw-filter-panel {
+    display: none;
+    grid-column: 1 / -1;
     grid-template-columns: 1fr 1fr;
     gap: 8px;
   }
-  .fw-filters .fw-search,
-  .fw-filters select[aria-label='Date range'] {
+  .fw-filter-panel.fw-shown {
+    display: grid;
+  }
+  .fw-filter-panel .fw-period {
     grid-column: 1 / -1;
   }
   .fw-filters input[type='date'] {
@@ -527,8 +1146,12 @@ div.empty p {
   .fw-rechead h2 {
     font-size: 19px;
   }
-  .fw-csv {
+  .fw-csv,
+  .fw-print {
     padding: 8px 12px;
+  }
+  .fw-charts {
+    grid-template-columns: minmax(0, 1fr);
   }
   /* Field summary becomes stacked cards. */
   .fw-table thead {
@@ -584,6 +1207,10 @@ div.empty p {
     min-width: 70px;
     padding: 4px 8px;
   }
+  .fw-modes button {
+    padding: 6px 10px;
+    font-size: 13px;
+  }
 }
 @media (max-width: 420px) {
   .fw-days .fw-month {
@@ -617,5 +1244,13 @@ div.empty p {
     width: 32px;
     height: 32px;
     border-radius: 10px;
+  }
+  .tasks .task .fw-snooze-btn {
+    width: 44px;
+    min-width: 44px;
+    margin: 0 0 0 2px;
+  }
+  .fw-guide > summary h3 {
+    font-size: 16px;
   }
 }

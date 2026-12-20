@@ -95,45 +95,77 @@ export function loadFarms(): {
   }
 }
 
+/** Write all farms. If storage is full, cached forecasts are dropped and the write tried again. */
 export function saveFarms(farms: Farm[]): boolean {
-  try {
-    localStorage.setItem(FARMS_KEY, JSON.stringify(farms))
-    return true
-  } catch {
-    return false
+  const text = JSON.stringify(farms)
+  for (const retry of [false, true]) {
+    if (retry) pruneWeatherCache([])
+    try {
+      localStorage.setItem(FARMS_KEY, text)
+      return true
+    } catch {}
   }
+  return false
 }
 
-/** Calls `cb` when another tab writes valid farm data. Returns an unsubscribe function. */
-export function onExternalChange(cb: (farms: Farm[]) => void): () => void {
+/**
+ * Calls `cb` when another tab writes farm data this version can read. When it cannot read some of
+ * it (for example a newer version added a crop), a copy is kept and `onUnreadable` is called
+ * instead: the caller should stop saving and offer a reload, or the other tab's work is lost.
+ * Returns an unsubscribe function.
+ */
+export function onExternalChange(
+  cb: (farms: Farm[]) => void,
+  onUnreadable?: () => void,
+): () => void {
   const handler = (e: StorageEvent) => {
     if (e.key !== FARMS_KEY || e.newValue == null) return
     const { farms, dropped } = parseFarms(e.newValue)
-    if (farms.length && !dropped) cb(farms)
+    if (dropped) {
+      keepCopy(e.newValue)
+      onUnreadable?.()
+    } else if (farms.length) cb(farms)
   }
   window.addEventListener('storage', handler)
   return () => window.removeEventListener('storage', handler)
 }
 
-export type Prefs = { theme: 'system' | 'light' | 'dark'; view: 'grid' | 'list' }
-const defaults: Prefs = { theme: 'system', view: 'grid' }
+export type Prefs = {
+  theme: 'system' | 'light' | 'dark'
+  view: 'grid' | 'list'
+  /** Farm id -> date (YYYY-MM-DD) of the last backup export. */
+  backups: Record<string, string>
+}
+const defaults: Prefs = { theme: 'system', view: 'grid', backups: {} }
+
+function readBackups(x: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return out
+  for (const [k, v] of Object.entries(x))
+    if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) out[k] = v.slice(0, 10)
+  return out
+}
 
 export function loadPrefs(): Prefs {
   try {
     const p = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null')
-    if (!p || typeof p !== 'object') return { ...defaults }
+    if (!p || typeof p !== 'object') return { ...defaults, backups: {} }
     return {
       theme: ['system', 'light', 'dark'].includes(p.theme) ? p.theme : defaults.theme,
       view: ['grid', 'list'].includes(p.view) ? p.view : defaults.view,
+      backups: readBackups(p.backups),
     }
   } catch {
-    return { ...defaults }
+    return { ...defaults, backups: {} }
   }
 }
 
 export function savePrefs(p: Prefs): void {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ theme: p.theme, view: p.view }))
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({ theme: p.theme, view: p.view, backups: readBackups(p.backups) }),
+    )
   } catch {}
 }
 
